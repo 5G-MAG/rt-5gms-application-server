@@ -39,6 +39,7 @@ from .templates import TemplateStore
 from .utils import encode_resource_id, decode_resource_id
 
 from .openapi_5g.models.application_server_content_hosting_configuration import ApplicationServerContentHostingConfiguration as ContentHostingConfiguration
+from .openapi_5g.models.application_server_content_publishing_configuration import ApplicationServerContentPublishingConfiguration as ContentPublishingConfiguration
 
 # TS 26.512 V19.3.0 table 8.1-1: the content ingest protocols that this AS realises (clauses 8.2 and 8.4)
 INGEST_PULL_PROTOCOLS = ('urn:3gpp:5gms:content-protocol:http-pull', 'urn:3gpp:5gms:content-protocol:http-pull-ingest')
@@ -49,6 +50,14 @@ INGEST_PUSH_INTERFACE_1 = 'http://dashif.org/ingest/v1.2/interface-1'
 INGEST_PUSH_INTERFACE_2 = 'http://dashif.org/ingest/v1.2/interface-2'
 INGEST_PUSH_DEPRECATED = 'urn:3gpp:5gms:content-protocol:dash-if-ingest'
 INGEST_PUSH_PROTOCOLS = (INGEST_PUSH_INTERFACE_1, INGEST_PUSH_INTERFACE_2, INGEST_PUSH_DEPRECATED)
+# TS 26.512 V19.3.0 table 8.1-1: the content egest protocols at reference point M2u or M10u (clauses 8.5, 8.6 and 8.7). The text of clause 8.5 names
+# the term identifier of the pull protocol urn:3gpp:5gms:content-protocol:http-pull-egest where the table has urn:3gpp:5gms:content-protocol:http-pull:
+# both are taken for the pull protocol (implementation choice, the two texts differ)
+EGEST_PULL_PROTOCOLS = ('urn:3gpp:5gms:content-protocol:http-pull', 'urn:3gpp:5gms:content-protocol:http-pull-egest')
+EGEST_LOW_LATENCY_PULL_PROTOCOL = 'urn:3gpp:5gms:content-protocol:http-ll-pull'
+EGEST_PUSH_PROTOCOLS = (INGEST_PUSH_INTERFACE_1, INGEST_PUSH_INTERFACE_2)
+# table 10.4.1-1: the contribution protocol at reference points M4u and M10u
+CONTRIBUTION_PROTOCOL = INGEST_PUSH_INTERFACE_1
 
 def wrapped_default(self, obj):
     return getattr(obj.__class__, "__jsontype__", getattr(obj.__class__, "__str__", wrapped_default.default))(obj)
@@ -71,6 +80,9 @@ certificates_cache = /var/cache/rt-5gms/as/certificates
 # The objects pushed to the AS by DASH-IF ingest are stored here, below one directory for each Content Hosting Configuration; by default
 # ingest in the directory above certificates_cache. The nginx worker processes write to it, so it has to be writable by their user.
 # ingest_dir = /var/cache/rt-5gms/as/ingest
+# The objects contributed to the AS by DASH-IF push (TS 26.512 clause 10.4.2) are kept here for egest, below one directory for each Content Publishing
+# Configuration; by default publishing in the directory above certificates_cache. The nginx worker processes write to it too.
+# publishing_dir = /var/cache/rt-5gms/as/publishing
 # The longest time in seconds that matching one cache entry against the regular expression of a purge request may take; a
 # pattern that exceeds it is refused with 400
 purge_regex_timeout = 1.0
@@ -131,7 +143,10 @@ class Context(object):
         # identifiers of resources that were destroyed (TS 26.512 clauses 4.5.2.3 and 4.5.4.3: a destroyed identifier
         # cannot be created again, and is answered with 410)
         self.__destroyed_content_hosting_configurations = set()
+        self.__destroyed_content_publishing_configurations = set()
         self.__destroyed_certificates = set()
+        # the Content Publishing Configurations (TS 26.512 clause 4.5.5), by resource identifier: {'cpc', 'cpc_hash', 'active'}
+        self.__publishing = {}
         self.__templates = None
         # Load the configurations
         self.__loadConfiguration(force=True)
@@ -236,13 +251,16 @@ class Context(object):
         return self.__templates
 
     def isContentPreparationTemplateInUse(self, template_id: str):
-        '''True if a Content Hosting Configuration references the template'''
+        '''True if a Content Hosting Configuration or a Content Publishing Configuration references the template'''
         for provisioning_session in self.__provisioning_sessions.values():
             if 'chc' not in provisioning_session:
                 continue
             for dc in provisioning_session['chc'].distribution_configurations:
                 if dc.content_preparation_template_id == template_id:
                     return True
+        for entry in self.__publishing.values():
+            if any(c.content_preparation_template_id == template_id for c in entry['cpc'].contribution_configurations):
+                return True
         return False
 
     def wasCertificateDestroyed(self, certificate_id: str):
@@ -325,6 +343,85 @@ class Context(object):
         Returns True if a configuration was removed and False otherwise.
         '''
         return self.__delContentHostingConfiguration(provisioning_session_id)
+
+    def contentPublishingConfigurations(self):
+        '''The Content Publishing Configurations (TS 26.512 V19.3.0 clause 4.5.5) that are active, as a dictionary of ContentPublishingConfiguration objects by resource identifier'''
+        return {rid: entry['cpc'] for rid, entry in self.__publishing.items() if entry.get('active', True)}
+
+    def getContentPublishingConfigurationIds(self):
+        '''The resource identifiers of the Content Publishing Configurations'''
+        return self.__publishing.keys()
+
+    def haveContentPublishingConfiguration(self, resource_id: str):
+        '''Check for the presence of a ContentPublishingConfiguration'''
+        return resource_id in self.__publishing
+
+    def wasContentPublishingConfigurationDestroyed(self, resource_id: str):
+        '''Check if a ContentPublishingConfiguration existed and was destroyed'''
+        return resource_id in self.__destroyed_content_publishing_configurations
+
+    def forgetDestroyedContentPublishingConfiguration(self, resource_id: str):
+        '''A creation that was rolled back leaves no trace: the identifier is not "destroyed" and can be used again'''
+        self.__destroyed_content_publishing_configurations.discard(resource_id)
+        self.__saveDestroyedIdentifiers()
+
+    def findContentPublishingConfiguration(self, resource_id: str):
+        '''The ContentPublishingConfiguration with the resource identifier, None if there is none'''
+        if resource_id not in self.__publishing:
+            return None
+        return self.__publishing[resource_id]['cpc']
+
+    def isContentPublishingConfigurationActive(self, resource_id: str):
+        '''Check if a ContentPublishingConfiguration is active (contributions are received and the content is published)'''
+        if resource_id not in self.__publishing:
+            return False
+        # implementation choice, text silent, see AS audit O-8 (no CR): as for a Content Hosting Configuration TS 26.512 clause 4.5.5.7 does not give the
+        # state of a created resource; it is active, so that a 5GMSu AF that never invokes the (de)activation finds its content published
+        return self.__publishing[resource_id].get('active', True)
+
+    def setContentPublishingConfigurationActive(self, resource_id: str, active: bool):
+        '''(De)activate a ContentPublishingConfiguration; True if the state changed and False if it was in the requested state already'''
+        if self.isContentPublishingConfigurationActive(resource_id) == active:
+            return False
+        self.__publishing[resource_id]['active'] = active
+        return True
+
+    def addContentPublishingConfiguration(self, resource_id: str, cpc: ContentPublishingConfiguration):
+        '''Add a ContentPublishingConfiguration; raises Context.ValueError (400) or Context.ConfigError (500)'''
+        self.__addContentPublishingConfiguration(resource_id, cpc, force=True)
+        return None
+
+    def updateContentPublishingConfiguration(self, resource_id: str, cpc: ContentPublishingConfiguration) -> Optional[bool]:
+        '''Replace a ContentPublishingConfiguration: None if it does not exist, True if it was replaced and False if the representation is the current one'''
+        if not self.haveContentPublishingConfiguration(resource_id):
+            return None
+        return self.__addContentPublishingConfiguration(resource_id, cpc, force=False)
+
+    def deleteContentPublishingConfiguration(self, resource_id: str):
+        '''Delete a ContentPublishingConfiguration; True if one was removed. Its identifier cannot be used again (clause 4.5.5.6)'''
+        if resource_id not in self.__publishing:
+            return False
+        del self.__publishing[resource_id]
+        self.__destroyed_content_publishing_configurations.add(resource_id)
+        self.__saveDestroyedIdentifiers()
+        return True
+
+    def restoreContentPublishingConfiguration(self, resource_id: str, cpc, active: bool = True):
+        '''Put back what was there before an operation that the web proxy could not apply (cpc None: nothing was there)'''
+        if cpc is None:
+            self.__publishing.pop(resource_id, None)
+        else:
+            self.__publishing[resource_id] = {'cpc': cpc, 'cpc_hash': self.__hashOpenAPIObject(cpc), 'active': active}
+
+    def publishingDir(self):
+        '''The directory in which the objects contributed to the AS (TS 26.512 clause 10.4.2) are kept for egest, below one directory for each Content Publishing Configuration
+
+        The option publishing_dir of the section 5gms_as, by default publishing in the directory above certificates_cache.
+        '''
+        name = self.__config.get('5gms_as', 'publishing_dir', fallback=None)
+        if not name:
+            name = os.path.join(os.path.dirname(self.certificatesCacheDir().rstrip(os.sep)), 'publishing')
+        return name
 
     def supportsL4s(self) -> bool:
         '''Whether the option supports_l4s of the section 5gms_as says that this AS supports ECN marking for L4S (default: no)
@@ -640,6 +737,124 @@ class Context(object):
                 if not self.getConfigVar('5gms_as', 'geo_ranges_file', ''):
                     raise Context.ValueError('Geofencing needs the AS option geo_ranges_file (the address ranges of the countries)', 'distributionConfigurations.geoFencing')
 
+    def __addContentPublishingConfiguration(self, resource_id: str, cpc: ContentPublishingConfiguration, force: bool = True):
+        '''Load a content publishing configuration
+
+        Loads and replaces a ContentPublishingConfiguration if it is different from the previously loaded one. If _force_ is True, replace anyway.
+        Returns True if the configuration was loaded, False if there was no change.
+        '''
+        if cpc is None:
+            raise Context.ValueError('ContentPublishingConfiguration not given', '.')
+        self.__checkContentPublishingConfiguration(cpc)
+        cpc_hash = self.__hashOpenAPIObject(cpc)
+        old_hash = self.__publishing[resource_id]['cpc_hash'] if resource_id in self.__publishing else None
+        if force or old_hash is None or cpc_hash != old_hash:
+            # an update keeps the (de)activated state
+            active = self.__publishing[resource_id].get('active', True) if resource_id in self.__publishing else True
+            self.__publishing[resource_id] = {'cpc': cpc, 'cpc_hash': cpc_hash, 'active': active}
+            return True
+        return False
+
+    @classmethod
+    def publishingContributions(cls, cpc):
+        '''The contribution configurations of a Content Publishing Configuration with their mode (default PUSH, TS 26.510 V19.2.0 table 8.9.3.1-1) as pairs'''
+        return [(c, c.mode if c.mode is not None else 'PUSH') for c in cpc.contribution_configurations]
+
+    def __checkContentPublishingConfiguration(self, cpc):
+        '''Check a Content Publishing Configuration (TS 26.510 V19.2.0 clause 8.9.3.1, TS 26.512 V19.3.0 clauses 8.5, 8.6 and 10.4.2)
+
+        Raises Context.ValueError (400) for what cannot be a Content Publishing Configuration or refers to a resource that is not there, then
+        Context.ConfigError (500) for an acceptable one that this AS cannot realise.
+        '''
+        egest = cpc.egest_configuration
+        contributions = self.publishingContributions(cpc)
+        seen = set()
+        for idx, (contribution, mode) in enumerate(contributions):
+            base = f'contributionConfigurations[{idx}]'
+            if contribution.contribution_id in seen:
+                raise Context.ValueError('The contributionId is not unique in the Content Publishing Configuration', base + '.contributionId')
+            seen.add(contribution.contribution_id)
+            if mode not in ('PUSH', 'PULL'):
+                raise Context.ValueError('The mode is PUSH or PULL', base + '.mode')
+            url = urlparse(str(contribution.base_url))
+            if url.scheme not in ('http', 'https') or not url.hostname or self.__HOSTNAME.match(url.hostname) is None or url.fragment:
+                raise Context.ValueError('The baseURL has to be an http or https URL with a plain host name', base + '.baseURL')
+            path = unquote(url.path or '/')
+            if self.__PUSH_PATH.match(path) is None or any(seg in ('.', '..') for seg in path.split('/')) or '//' in path or url.query:
+                raise Context.ValueError('The path of the baseURL has to be made of plain segments and the baseURL has no query', base + '.baseURL')
+            if mode == 'PUSH':
+                # table 8.9.3.1-1: assigned by the Media AF, and the 5GMSu AF populates it (clause 4.5.5.1)
+                if contribution.canonical_domain_name is None or self.__HOSTNAME.match(contribution.canonical_domain_name) is None:
+                    raise Context.ValueError('The canonicalDomainName of a contribution by push has to be a host name', base + '.canonicalDomainName')
+                if contribution.domain_name_alias is not None and self.__HOSTNAME.match(contribution.domain_name_alias) is None:
+                    raise Context.ValueError('The domainNameAlias has to be a host name', base + '.domainNameAlias')
+            else:
+                for name, value in (('canonicalDomainName', contribution.canonical_domain_name), ('domainNameAlias', contribution.domain_name_alias)):
+                    if value is not None:
+                        raise Context.ValueError('A contribution by pull has no %s: the AS is the pulling client' % name, base + '.' + name)
+            for point, where in ((contribution.entry_point, base + '.entryPoint'), (egest.entry_point, 'egestConfiguration.entryPoint')):
+                self.__checkRelativeEntryPoint(point, where)
+            # TS 26.512 clause 4.5.5.3: a reference to a resource that is not there fails the operation with 400
+            if contribution.certificate_id is not None and not self.haveCertificate(contribution.certificate_id):
+                raise Context.ValueError('Certificate ID %s not found in certificates map' % contribution.certificate_id, base + '.certificateId')
+            if contribution.content_preparation_template_id is not None and not self.contentPreparationTemplates().have(contribution.content_preparation_template_id):
+                raise Context.ValueError('Content Preparation Template %s not found' % contribution.content_preparation_template_id, base + '.contentPreparationTemplateId')
+        if egest.mode not in ('PUSH', 'PULL'):
+            raise Context.ValueError('The mode is PUSH or PULL', 'egestConfiguration.mode')
+        if egest.base_url is None:
+            raise Context.ValueError('The baseURL of the egest is nominated by the Media Application Provider (push) or by the Media AF (pull)', 'egestConfiguration.baseURL')
+        egest_url = urlparse(str(egest.base_url))
+        egest_path = unquote(egest_url.path or '/')
+        if egest_url.scheme not in ('http', 'https') or not egest_url.hostname or self.__HOSTNAME.match(egest_url.hostname) is None or egest_url.query or egest_url.fragment \
+                or self.__PUSH_PATH.match(egest_path) is None or any(seg in ('.', '..') for seg in egest_path.split('/')):
+            raise Context.ValueError('The baseURL has to be an http or https URL with a plain host name and path and no query', 'egestConfiguration.baseURL')
+        if egest.mode == 'PUSH' and egest.caching_configurations is not None:
+            # table 8.9.3.1-1: applicable only for pull-based content egest
+            raise Context.ValueError('The cachingConfigurations are for pull-based content egest only', 'egestConfiguration.cachingConfigurations')
+        for cidx, cache in enumerate(egest.caching_configurations or []):
+            if not self.__regexSafe(cache.url_pattern_filter):
+                raise Context.ValueError('The urlPatternFilter has to be a regular expression without a quotation mark or line end', f'egestConfiguration.cachingConfigurations[{cidx}].urlPatternFilter')
+        # what is acceptable but not realised by this AS
+        pulling = [contribution for contribution, mode in contributions if mode == 'PULL']
+        if pulling:
+            raise Context.ConfigError('This 5GMS AS cannot pull a contribution from a downstream AS')
+        if egest.mode == 'PUSH':
+            raise Context.ConfigError('This 5GMS AS cannot push content to an egest baseURL')
+        for contribution, mode in contributions:
+            if contribution.edge_resources_configuration_id is not None:
+                raise Context.ConfigError('This 5GMS AS cannot realise a contribution configuration as EAS instances (edgeResourcesConfigurationId)')
+            if contribution.entry_point is not None and contribution.entry_point.protocol not in (None, CONTRIBUTION_PROTOCOL):
+                raise Context.ConfigError('This 5GMS AS can only receive contributions by the DASH-IF push protocol %s' % CONTRIBUTION_PROTOCOL)
+            if mode == 'PUSH' and urlparse(str(contribution.base_url)).scheme == 'https' and contribution.certificate_id is None:
+                raise Context.ConfigError('This 5GMS AS can only realise a contribution baseURL that uses https with a certificateId')
+        if egest.mode == 'PULL':
+            if egest.protocol not in EGEST_PULL_PROTOCOLS + (EGEST_LOW_LATENCY_PULL_PROTOCOL,):
+                raise Context.ConfigError('This 5GMS AS can only egest content by an HTTP pull protocol (%s) or by the DASH-IF push protocol' % ', '.join(EGEST_PULL_PROTOCOLS))
+            if egest_url.scheme != 'http':
+                raise Context.ConfigError('This 5GMS AS can only realise an egest baseURL that uses http: no text names the Server Certificate for the egest host')
+            if pulling and (len(pulling) != len(contributions) or len(pulling) > 1):
+                raise Context.ConfigError('This 5GMS AS can only realise one contribution by pull, and not together with contributions by push')
+            if egest.protocol == EGEST_LOW_LATENCY_PULL_PROTOCOL and not pulling:
+                raise Context.ConfigError('This 5GMS AS can only egest by the low-latency pull protocol the content that it pulls from a downstream AS: a contributed object is available when it is complete')
+        else:
+            if egest.protocol == INGEST_PUSH_INTERFACE_2:
+                raise Context.ConfigError('This 5GMS AS cannot egest content by interface 2 of the DASH-IF push protocol: it produces no DASH presentation manifest')
+            if egest.protocol != INGEST_PUSH_INTERFACE_1:
+                raise Context.ConfigError('This 5GMS AS can only egest content by an HTTP pull protocol or by interface 1 of the DASH-IF push protocol')
+            if pulling:
+                raise Context.ConfigError('This 5GMS AS can only realise a contribution by pull for egest by pull')
+            if egest_url.scheme != 'http':
+                raise Context.ConfigError('This 5GMS AS can only push to an egest baseURL that uses http')
+
+    def __checkRelativeEntryPoint(self, point, where):
+        '''The Media Entry Point of a contribution or egest configuration (TS 26.510 V19.2.0 table 8.9.3.1-1)'''
+        if point is None:
+            return
+        path = point.relative_path
+        # a relative path has no scheme and no leading forward slash, and it stays below the base URL
+        if path.startswith('/') or self.__URL_PATH.match(path) is None or any(seg in ('.', '..') for seg in path.split('/')) or path == '' or path.endswith('/'):
+            raise Context.ValueError('The relativePath has to be a path of plain segments, without a scheme or a leading forward slash, to a document', where + '.relativePath')
+
     def __delContentHostingConfiguration(self, provisioning_session_id: str):
         '''Delete a ContentHostingConfiguration
 
@@ -674,6 +889,7 @@ class Context(object):
             with open(name, 'r', encoding='utf-8') as fh:
                 data = json.load(fh)
             self.__destroyed_content_hosting_configurations = set(str(i) for i in data.get('contentHostingConfigurations', []))
+            self.__destroyed_content_publishing_configurations = set(str(i) for i in data.get('contentPublishingConfigurations', []))
             self.__destroyed_certificates = set(str(i) for i in data.get('certificates', []))
         except FileNotFoundError:
             pass
@@ -684,6 +900,7 @@ class Context(object):
     def __saveDestroyedIdentifiers(self):
         name = self.__destroyedIdentifiersFile()
         data = {'contentHostingConfigurations': sorted(self.__destroyed_content_hosting_configurations),
+                'contentPublishingConfigurations': sorted(self.__destroyed_content_publishing_configurations),
                 'certificates': sorted(self.__destroyed_certificates)}
         directory = os.path.dirname(name) or '.'
         os.makedirs(directory, mode=0o755, exist_ok=True)
@@ -770,7 +987,7 @@ class Context(object):
         if certificate_id not in self.__certificates:
             raise Context.ConfigError("No such certificate")
         if self.__certificateInUse(certificate_id):
-            raise Context.ConfigError("Certificate still in use by a ContentHostingConfiguration, refusing to delete")
+            raise Context.ConfigError("Certificate still in use by a ContentHostingConfiguration or a ContentPublishingConfiguration, refusing to delete")
         os.remove(self.__certificates.pop(certificate_id))
         self.__destroyed_certificates.add(certificate_id)
         self.__saveDestroyedIdentifiers()
@@ -794,6 +1011,10 @@ class Context(object):
                 for dc in chc.distribution_configurations:
                     if dc.certificate_id is not None and not self.haveCertificate(dc.certificate_id):
                         raise Context.ConfigError("Certificate %s not present"%(dc.certificate_id))
+        for resource_id, entry in self.__publishing.items():
+            for contribution in entry['cpc'].contribution_configurations:
+                if contribution.certificate_id is not None and not self.haveCertificate(contribution.certificate_id):
+                    raise Context.ConfigError("Certificate %s not present"%(contribution.certificate_id))
         return True
 
     def __certificateInUse(self, certificate_id: str):
@@ -803,6 +1024,9 @@ class Context(object):
             for dc in provisioning_session['chc'].distribution_configurations:
                 if dc.certificate_id is not None and dc.certificate_id == certificate_id:
                     return True
+        for entry in self.__publishing.values():
+            if any(c.certificate_id == certificate_id for c in entry['cpc'].contribution_configurations):
+                return True
         return False
 
     def __configFilename(self):

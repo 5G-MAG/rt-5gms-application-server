@@ -43,16 +43,24 @@ import traceback
 from typing import Dict, Optional, Tuple, List, Any, Set
 from urllib.parse import urlparse, unquote
 
-from ..proxy_factory import WebProxyInterface, add_web_proxy
+from ..proxy_factory import WebProxyInterface, WebProxyRegexTimeout, add_web_proxy
 from ..utils import find_executable_on_path, traverse_directory_tree, encode_resource_id, decode_resource_id
-from ..context import Context, INGEST_PULL_PROTOCOLS, INGEST_LOW_LATENCY_PULL_PROTOCOL, INGEST_PUSH_INTERFACE_1, INGEST_PUSH_INTERFACE_2
+from ..context import Context, INGEST_PULL_PROTOCOLS, INGEST_LOW_LATENCY_PULL_PROTOCOL, INGEST_PUSH_INTERFACE_1, INGEST_PUSH_INTERFACE_2, CONTRIBUTION_PROTOCOL
 from .. import m3d
+
+def publishing_token(resource_id: str) -> str:
+    '''The identifier of a Content Publishing Configuration as written into the configuration file and into the keys of the cache
+
+    The identifier of a Content Hosting Configuration is written percent-encoded, so it never has a colon: this one cannot be taken for it.
+    '''
+    return 'cpc:' + encode_resource_id(resource_id)
 
 class OpenRestyLocationConfig(object):
     '''
     Class to hold and compare location configurations
     '''
-    def __init__(self, context: Context, path_prefix: str, downstream_prefix_url: str, provisioning_session: str, downstream_query: str = '', low_latency: bool = False):
+    def __init__(self, context: Context, path_prefix: str, downstream_prefix_url: str, provisioning_session: str, downstream_query: str = '', low_latency: bool = False,
+                 token: Optional[str] = None):
         self.__context: Context = context
         if not Context.isProxySafeQuery(downstream_query):
             raise ValueError('The query of the ingest baseURL cannot be written into the web proxy configuration')
@@ -65,7 +73,7 @@ class OpenRestyLocationConfig(object):
         # TS 26.512 V19.3.0 clauses 8.4 and 10.3: the ingest protocol is the low-latency one, so partially received segments are passed on at once
         self.low_latency: bool = low_latency
         # any string can be a ResourceId (TS 26.512 V19.3.0 clause 6.4.2): the configuration file has it encoded
-        self.__session_token: str = encode_resource_id(provisioning_session)
+        self.__session_token: str = token if token is not None else encode_resource_id(provisioning_session)
         self.rewrite_rules: List[Tuple[str,str]] = []
         # TS 26.512 V19.3.0 clauses 7.6.4.2, 7.6.4.5 and 7.6.4.6 and the domain name alias of TS 26.510 table 8.8.3.1-1
         self.caching_rules: List[Dict[str, Any]] = []
@@ -440,12 +448,14 @@ class OpenRestyPushLocationConfig(OpenRestyLocationConfig):
     The objects are the files below the store directory of the distribution configuration. The access rules (URL signature, geofence, CORS)
     and the caching directives of the distribution configuration apply as for a location that pulls from an origin.
     '''
-    def __init__(self, context: Context, path_prefix: str, provisioning_session: str, store_dir: str):
-        super().__init__(context, path_prefix, '', provisioning_session)
+    def __init__(self, context: Context, path_prefix: str, provisioning_session: str, store_dir: str, token: Optional[str] = None, cmcd: bool = True):
+        super().__init__(context, path_prefix, '', provisioning_session, token=token)
         self.store_dir: str = store_dir
+        # CMCD is what the Media Player of an M4d client sends: the location of the egest at M2u or M10u has none of it
+        self.cmcd: bool = cmcd
 
     def __eq__(self, other: "OpenRestyLocationConfig") -> bool:
-        return type(other) is type(self) and self.store_dir == other.store_dir and super().__eq__(other)
+        return type(other) is type(self) and self.store_dir == other.store_dir and self.cmcd == other.cmcd and super().__eq__(other)
 
     def __lua_rules(self) -> str:
         '''The caching rules of the location as a Lua long string, for the first of them whose urlPatternFilter matches'''
@@ -477,6 +487,16 @@ class OpenRestyPushLocationConfig(OpenRestyLocationConfig):
 {prefix}  }}
 '''
         ret += self._access_phase(prefix)
+        cmcd_handler = f'''{prefix}    -- Execute CMCD handler per request
+{prefix}    if uri:find("%.m4s$") or uri:find("%.mp4$") or uri:find("%.m4v$") or uri:find("%.m4a$") or uri:find("%.mpd$") then
+{prefix}      if cmcd_response and cmcd_response.reportToDashboard then
+{prefix}        local ok, err = pcall(cmcd_response.reportToDashboard)
+{prefix}        if not ok then
+{prefix}          ngx.log(ngx.ERR, "[cmcd] reportToDashboard() failed: ", err)
+{prefix}        end
+{prefix}      end
+{prefix}    end
+''' if self.cmcd else ''
         ret += f'''{prefix}  rewrite_by_lua_block {{
 {prefix}    local method = ngx.req.get_method()
 {prefix}    if {method_test} then
@@ -488,16 +508,7 @@ class OpenRestyPushLocationConfig(OpenRestyLocationConfig):
 {prefix}    if uri:sub(-1) == "/" then
 {prefix}      return ngx.exit(404)
 {prefix}    end
-{prefix}    -- Execute CMCD handler per request
-{prefix}    if uri:find("%.m4s$") or uri:find("%.mp4$") or uri:find("%.m4v$") or uri:find("%.m4a$") or uri:find("%.mpd$") then
-{prefix}      if cmcd_response and cmcd_response.reportToDashboard then
-{prefix}        local ok, err = pcall(cmcd_response.reportToDashboard)
-{prefix}        if not ok then
-{prefix}          ngx.log(ngx.ERR, "[cmcd] reportToDashboard() failed: ", err)
-{prefix}        end
-{prefix}      end
-{prefix}    end
-{prefix}  }}
+{cmcd_handler}{prefix}  }}
 {prefix}  header_filter_by_lua_block {{
 {prefix}    pushingest.response(pushingest.cfg("{self.session_token}:{self.path_prefix}:rules", {self.__lua_rules()}))
 '''
@@ -505,13 +516,14 @@ class OpenRestyPushLocationConfig(OpenRestyLocationConfig):
             ret += f'''{prefix}    local cfg = m4daccess.cfg("{self.session_token}:{self.path_prefix}", {self._access_json()})
 {prefix}    m4daccess.cors(cfg.cors)
 '''
-        ret += f'''{prefix}  }}
-{prefix}  log_by_lua_block {{
+        ret += f'{prefix}  }}\n'
+        if self.cmcd:
+            ret += f'''{prefix}  log_by_lua_block {{
 {prefix}    -- the CMCD information of the request goes to the reporter of the AS (reference point M3d), if M3d is configured
 {prefix}    if m3d_cmcd then m3d_cmcd.forward("{self.session_token}") end
 {prefix}  }}
-{prefix}}}
 '''
+        ret += f'{prefix}}}\n'
         return ret
 
 class OpenRestyPushIngestConfig(object):
@@ -521,8 +533,9 @@ class OpenRestyPushIngestConfig(object):
     The location is the ingest baseURL that the 5GMSd AF set; it receives the HTTP POST and PUT requests (and DELETE for interface 2) of the
     DASH-IF Live Media Ingest specification and stores the objects for each distribution configuration (see pushingest.lua).
     '''
-    def __init__(self, context: Context, path_prefix: str, provisioning_session: str, store_dir: str, protocol: str):
+    def __init__(self, context: Context, path_prefix: str, provisioning_session: str, store_dir: str, protocol: str, token: Optional[str] = None):
         self.__context: Context = context
+        self.token: str = token if token is not None else encode_resource_id(provisioning_session)
         self.path_prefix: str = path_prefix if path_prefix.startswith('/') else '/' + path_prefix
         if not self.path_prefix.endswith('/'):
             self.path_prefix += '/'
@@ -561,10 +574,10 @@ class OpenRestyPushIngestConfig(object):
     async def config(self, indent: int = 0) -> str:
         prefix = ' ' * indent
         tmp = os.path.join(self.store_dir, '.tmp')
-        text = json.dumps({'id': self.provisioning_session + ':' + self.path_prefix, 'prefix': self.path_prefix, 'tmp': tmp, 'delete': self.allow_delete,
+        text = json.dumps({'id': self.token + ':' + self.path_prefix, 'prefix': self.path_prefix, 'tmp': tmp, 'delete': self.allow_delete,
                            'check_types': self.check_types, 'check_init': self.check_init, 'distributions': self.distributions})
         assert ']==]' not in text
-        token = encode_resource_id(self.provisioning_session)
+        token = self.token
         body = f'''{prefix}  client_max_body_size 0;
 {prefix}  client_body_temp_path "{tmp}";
 {prefix}  content_by_lua_block {{
@@ -820,7 +833,8 @@ class OpenRestyWebProxy(WebProxyInterface):
         # DASH-IF Live Media Ingest clause 5.3, point 5a: a publishing point that is not available (a host name that has none, or a deactivated
         # Content Hosting Configuration) gets 404 for the methods of the protocol that the static default server would refuse with 405
         default_server_extra = ''
-        if any(Context.isPushIngest(self._context.findContentHostingConfigurationByProvisioningSession(psid)) for psid in self._context.getProvisioningSessionIds()):
+        if any(Context.isPushIngest(self._context.findContentHostingConfigurationByProvisioningSession(psid)) for psid in self._context.getProvisioningSessionIds()) \
+                or len(self._context.getContentPublishingConfigurationIds()) > 0:
             default_server_extra = '    if ($request_method ~ ^(PUT|DELETE)$) {\n      return 404;\n    }\n'
 
         # Create the server configurations from the CHCs
@@ -921,6 +935,9 @@ class OpenRestyWebProxy(WebProxyInterface):
                     server_configs[dsk].addLocation(locn)
             if push:
                 server_configs[ingest_key].addLocation(ingest)
+        # TS 26.512 V19.3.0 clause 4.5.5: the Content Publishing Configurations (contribution at M4u or M10u, egest at M2u or M10u)
+        if not self._addPublishingConfigurations(server_configs, proxy_cache_path is not None, worker):
+            return False
         changed = True
         while changed:
             changed = False
@@ -951,6 +968,49 @@ class OpenRestyWebProxy(WebProxyInterface):
                         conffile.write(line.format(**locals()))
         except:
             raise
+        return True
+
+    def _addPublishingConfigurations(self, server_configs: Dict[Tuple[str,Optional[str]], OpenRestyServerConfig], use_cache: bool, worker: Optional[Tuple[str, str, int, int]]) -> bool:
+        '''Add the servers and locations of the active Content Publishing Configurations (TS 26.512 V19.3.0 clause 4.5.5) to the server configurations
+
+        A contribution by push (clause 10.4.2) is received at its baseURL by the push ingest endpoint of the web proxy; the objects are kept below the
+        publishing directory and served at the egest baseURL (clause 8.5). Returns False if a configuration cannot be written.
+        '''
+        ctx = self._context
+        for resource_id, cpc in ctx.contentPublishingConfigurations().items():
+            token = publishing_token(resource_id)
+            name = encode_resource_id(resource_id)
+            egest = cpc.egest_configuration
+            egest_url = urlparse(str(egest.base_url))
+            contributions = Context.publishingContributions(cpc)
+            store = os.path.join(ctx.publishingDir(), name)
+            objects = os.path.join(store, 'objects')
+            if egest.mode == 'PULL':
+                # the objects that the contributions put in the store are served by pull at the egest baseURL
+                self._makeIngestDirectory(ctx.publishingDir(), worker, name, 'objects')
+                locn = OpenRestyPushLocationConfig(ctx, unquote(egest_url.path or '/'), resource_id, objects, token=token, cmcd=False)
+                for cc in egest.caching_configurations or []:
+                    if not locn.addCachingRule(cc.url_pattern_filter, cc.caching_directives.no_cache, cc.caching_directives.max_age, cc.caching_directives.status_code_filters):
+                        return False
+                ekey = (egest_url.hostname, None)
+                if ekey not in server_configs:
+                    server_configs[ekey] = OpenRestyServerConfig(ctx, {egest_url.hostname}, use_cache, None)
+                server_configs[ekey].addLocation(locn)
+            for contribution, mode in contributions:
+                certificate_filename = ctx.getCertificateFilename(contribution.certificate_id) if contribution.certificate_id is not None else None
+                base = urlparse(str(contribution.base_url))
+                hostnames = {contribution.canonical_domain_name} | ({contribution.domain_name_alias} if contribution.domain_name_alias is not None else set())
+                key = (contribution.canonical_domain_name, certificate_filename)
+                if key not in server_configs:
+                    server_configs[key] = OpenRestyServerConfig(ctx, hostnames, use_cache, certificate_filename)
+                else:
+                    server_configs[key].hostnames.update(hostnames)
+                ingest = OpenRestyPushIngestConfig(ctx, unquote(base.path or '/'), resource_id, store, CONTRIBUTION_PROTOCOL, token=token)
+                if egest.mode == 'PULL':
+                    ingest.addDistribution(objects, [])
+                else:
+                    ingest.addPushDistribution(str(egest.base_url), [])
+                server_configs[key].addLocation(ingest)
         return True
 
     @classmethod
@@ -1095,6 +1155,43 @@ class OpenRestyWebProxy(WebProxyInterface):
         shutil.rmtree(os.path.join(self._context.ingestDir(), encode_resource_id(provisioningSessionId)), ignore_errors=True)
         return purged
 
+    async def purgeContentPublishing(self, resourceId: str, pattern: str) -> int:
+        '''Purge the media resources of a Content Publishing Configuration whose URL matches the regular expression (TS 26.512 V19.3.0 clause 4.5.5.9)
+
+        The URL is the path of the media resource at the egest baseURL (TS 26.510 V19.2.0 clause 5.2.9.6: the media resource URLs), as the pattern of a
+        purge of a Content Hosting Configuration is searched for in the path of the request URL (the expression is not anchored). A purged media
+        resource is no longer available at the egest baseURL: a request for it gets 404 (clause 5.2.9.6: "410 (Gone) HTTP response or else a 404").
+        Returns the number of media resources purged.
+        '''
+        cpc = self._context.findContentPublishingConfiguration(resourceId)
+        comp_regex = regex.compile(pattern)
+        timeout = float(self._context.getConfigVar('5gms_as', 'purge_regex_timeout', '1.0'))
+        count = 0
+        if cpc is not None and cpc.egest_configuration.mode == 'PULL':
+            prefix = unquote(urlparse(str(cpc.egest_configuration.base_url)).path or '/')
+            if not prefix.endswith('/'):
+                prefix += '/'
+            root = os.path.join(self._context.publishingDir(), encode_resource_id(resourceId), 'objects')
+            for dirpath, dirnames, filenames in os.walk(root):
+                for filename in filenames:
+                    relative = os.path.relpath(os.path.join(dirpath, filename), root)
+                    try:
+                        found = comp_regex.search(prefix + relative, timeout=timeout) is not None
+                    except TimeoutError:
+                        raise WebProxyRegexTimeout('The regular expression took longer than %s s on one media resource' % timeout)
+                    if found:
+                        os.remove(os.path.join(dirpath, filename))
+                        count += 1
+            # what the web proxy cached of the content that it pulled from a downstream AS
+            count += await self.purgeUsingRegex(('publishing', resourceId), pattern)
+        return count
+
+    async def purgeContentPublishingAll(self, resourceId: str) -> int:
+        '''Remove the content of a Content Publishing Configuration that is destroyed (TS 26.510 V19.2.0 clause 5.2.9.5): its cache entries and the contributed objects'''
+        purged = await self._purge(key_filter=lambda psid, path: psid == ('publishing', resourceId))
+        shutil.rmtree(os.path.join(self._context.publishingDir(), encode_resource_id(resourceId)), ignore_errors=True)
+        return purged
+
     async def _getCacheFilesAndKeys(self) -> List[Tuple[str,str,str]]:
         self._context.appLog().debug('Getting NGINX cache entries...')
         proxy_cache_path = self._context.getConfigVar('5gms_as','cache_dir')
@@ -1141,7 +1238,11 @@ class OpenRestyWebProxy(WebProxyInterface):
         parts = key.split(':u=', 1)
         if len(parts) != 2:
             raise ValueError('cache key without a provisioning session: %r' % key)
-        return (decode_resource_id(parts[0].split('|', 1)[-1]), parts[1])
+        session = parts[0].split('|', 1)[-1]
+        if session.startswith('cpc:'):
+            # a Content Publishing Configuration (publishing_token()): no Content Hosting Configuration identifier is equal to this
+            return (('publishing', decode_resource_id(session[len('cpc:'):])), parts[1])
+        return (decode_resource_id(session), parts[1])
 
     @classmethod
     def __ensure_modules(cls, cmd):

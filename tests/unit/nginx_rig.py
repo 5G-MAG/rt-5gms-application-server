@@ -16,6 +16,7 @@ import time
 
 from rt_5gms_as.context import Context
 from rt_5gms_as.openapi_5g.models.application_server_content_hosting_configuration import ApplicationServerContentHostingConfiguration as CHC
+from rt_5gms_as.openapi_5g.models.application_server_content_publishing_configuration import ApplicationServerContentPublishingConfiguration as CPC
 from rt_5gms_as.proxies.openresty import OpenRestyWebProxy
 
 OPENRESTY = os.environ.get('OPENRESTY_NGINX', '/home/fivegmag/work-5gms-rel19/openresty/nginx/sbin/nginx')
@@ -94,8 +95,8 @@ class Origin(object):
 
 
 class Proxy(object):
-    '''The nginx of the AS for the given Content Hosting Configurations (dictionaries, as in the JSON of the M3 API), on a port of its own'''
-    def __init__(self, chcs, extra_config='', deactivated=()):
+    '''The nginx of the AS for the given Content Hosting Configurations and Content Publishing Configurations (dictionaries, as in the JSON of the M3 API), on a port of its own'''
+    def __init__(self, chcs, extra_config='', deactivated=(), cpcs=None):
         self.dir = tempfile.mkdtemp(prefix='as-test-')
         self.port = free_port()
         config = os.path.join(self.dir, 'as.conf')
@@ -107,6 +108,8 @@ class Proxy(object):
         self.context.setAppLog(logging.getLogger('test'))
         for name, chc in chcs.items():
             self.context.addContentHostingConfiguration(name, CHC.model_validate(chc))
+        for name, cpc in (cpcs or {}).items():
+            self.context.addContentPublishingConfiguration(name, CPC.model_validate(cpc))
         for name in deactivated:
             self.context.setContentHostingConfigurationActive(name, False)
         asyncio.run(OpenRestyWebProxy(self.context).writeConfiguration())

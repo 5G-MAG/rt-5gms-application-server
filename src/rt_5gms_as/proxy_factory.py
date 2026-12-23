@@ -323,6 +323,20 @@ class WebProxyInterface(object):
         self._context.appLog().debug('Purging %s in %s...', purge_path, provisioningSessionId)
         return await self._purge(key_filter=lambda psid,path: psid==provisioningSessionId and path==purge_path)
 
+    async def purgeContentPublishing(self, resourceId: str, re: str) -> int:
+        '''Purge the media resources of a Content Publishing Configuration (TS 26.512 V19.3.0 clause 4.5.5.9) whose URL matches a regular expression
+
+        This must be implemented by classes inheriting WebProxyInterface. Returns the number of media resources purged.
+        '''
+        raise NotImplementedError()
+
+    async def purgeContentPublishingAll(self, resourceId: str) -> int:
+        '''Remove everything that a Content Publishing Configuration left in the AS when it is destroyed (TS 26.510 V19.2.0 clause 5.2.9.5: purge any cached content)
+
+        This must be implemented by classes inheriting WebProxyInterface. Returns the number of media resources removed.
+        '''
+        raise NotImplementedError()
+
     #### Protected methods ####
 
     async def _startDaemon(self, cmd, restart=True):

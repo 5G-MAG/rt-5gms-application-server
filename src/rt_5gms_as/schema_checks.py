@@ -78,6 +78,43 @@ def content_hosting_configuration_value_problems(chc: Any) -> List[Dict[str, str
     return problems
 
 
+def content_publishing_configuration_min_items(cpc: Any) -> List[Dict[str, str]]:
+    '''The arrays of a Content Publishing Configuration that are empty and must have at least one item (TS 26.510 V19.2.0 table 8.9.3.1-1)'''
+    problems: List[Dict[str, str]] = []
+
+    def need(value: Any, path: str) -> None:
+        if value is not None and len(value) < 1:
+            problems.append({'param': path, 'reason': 'the array needs at least one item (minItems 1)'})
+
+    need(cpc.contribution_configurations, 'contributionConfigurations')
+    for idx, contribution in enumerate(cpc.contribution_configurations or []):
+        if contribution.entry_point is not None:
+            need(contribution.entry_point.profiles, f'contributionConfigurations[{idx}].entryPoint.profiles')
+    egest = cpc.egest_configuration
+    if egest.entry_point is not None:
+        need(egest.entry_point.profiles, 'egestConfiguration.entryPoint.profiles')
+    need(egest.caching_configurations, 'egestConfiguration.cachingConfigurations')
+    for cidx, cache in enumerate(egest.caching_configurations or []):
+        need(cache.caching_directives.status_code_filters, f'egestConfiguration.cachingConfigurations[{cidx}].cachingDirectives.statusCodeFilters')
+    return problems
+
+
+def content_publishing_configuration_value_problems(cpc: Any) -> List[Dict[str, str]]:
+    '''The oneOf of RelativeMediaEntryPoint (contentType or protocol, exactly one) and the range 100..599 of the statusCodeFilters of a Content Publishing Configuration'''
+    problems: List[Dict[str, str]] = []
+    points = [(contribution.entry_point, f'contributionConfigurations[{idx}].entryPoint') for idx, contribution in enumerate(cpc.contribution_configurations or [])]
+    points.append((cpc.egest_configuration.entry_point, 'egestConfiguration.entryPoint'))
+    for point, where in points:
+        if point is not None and (point.content_type is None) == (point.protocol is None):
+            problems.append({'param': where, 'reason': 'exactly one of contentType and protocol is needed'})
+    for cidx, cache in enumerate(cpc.egest_configuration.caching_configurations or []):
+        for code in (cache.caching_directives.status_code_filters or []):
+            if not 100 <= code <= 599:
+                problems.append({'param': f'egestConfiguration.cachingConfigurations[{cidx}].cachingDirectives.statusCodeFilters', 'reason': 'a status code is between 100 and 599'})
+                break
+    return problems
+
+
 _PERCENT = re.compile(rb'%(?![0-9A-Fa-f]{2})')
 
 

@@ -17,7 +17,8 @@
 from fastapi import Request
 from .exceptions import ProblemException, NoProblemException
 from .context import Context
-from .schema_checks import content_hosting_configuration_min_items, content_hosting_configuration_value_problems, purge_form_problem
+from .schema_checks import content_hosting_configuration_min_items, content_hosting_configuration_value_problems, content_publishing_configuration_min_items, \
+    content_publishing_configuration_value_problems, purge_form_problem
 from .proxy_factory import WebProxyError, WebProxyRegexTimeout
 from .utils import encode_resource_id, MAX_ENCODED_RESOURCE_ID
 from typing import Tuple
@@ -120,15 +121,21 @@ class M3Server:
             problem.object['cause'] = 'INVALID_MSG_FORMAT'
             raise problem
 
+    def __check_publishing_schema(self, request, content_publishing_configuration):
+        '''Reject a Content Publishing Configuration that breaks a constraint the generated models do not enforce (TS 29.500 clause 5.2.7.2: 400, INVALID_MSG_FORMAT)'''
+        if content_publishing_configuration is None:
+            raise ProblemException(status_code=400, title='Bad Request', detail='The request body is missing', instance=request.url.path)
+        problems = content_publishing_configuration_min_items(content_publishing_configuration) + \
+            content_publishing_configuration_value_problems(content_publishing_configuration)
+        if problems:
+            problem = ProblemException(status_code=400, title='Bad Request', detail='The request does not comply with the schema', instance=request.url.path, invalid_params=problems)
+            problem.object['cause'] = 'INVALID_MSG_FORMAT'
+            raise problem
+
     def __check_id(self, request, af_resource_id):
         # the identifier is used in a file name (certificates, templates): the encoded form has to fit in one
         if not self.__valid_id(af_resource_id):
             raise ProblemException(status_code=400, title='Bad Request', detail='The resource identifier is not valid', instance=request.url.path, invalid_params=[{'param': 'afResourceId', 'reason': 'The percent-encoded identifier is longer than %d characters' % MAX_ENCODED_RESOURCE_ID}])
-
-    @staticmethod
-    def __cannot_provision(request, what):
-        # a Content Publishing Configuration (uplink) is one that this 5GMSd AS cannot realise: the OpenAPI response table lists 500
-        raise ProblemException(status_code=500, title='Internal Server Error', detail='%s cannot be provisioned by this 5GMS AS'%what, instance=request.url.path)
 
     @staticmethod
     def __gone_or_missing(request, destroyed, what):
@@ -140,7 +147,7 @@ class M3Server:
     def missing_resource_problem(self, request):
         '''The 410 or 404 problem for a PUT or POST to a Content Hosting Configuration or certificate that does not exist, otherwise None
 
-        The clauses 4.5.2.5, 4.5.4.5, 4.5.4.7 and 4.5.4.9 name 410 and 404 for a resource that is not there; this is answered before the
+        The clauses 4.5.2.5, 4.5.4.5, 4.5.4.7, 4.5.4.9 and 4.5.5.5 to 4.5.5.9 name 410 and 404 for a resource that is not there; this is answered before the
         body is judged (media type, schema), like the PUT of a Content Preparation Template. The framework calls this when it rejects a body.
         '''
         ctx = self.__context
@@ -153,6 +160,10 @@ class M3Server:
             rid, have, destroyed, what = parts[-1], ctx.haveContentHostingConfiguration, ctx.wasContentHostingConfigurationDestroyed, 'Content Hosting Configuration'
         elif request.method == 'POST' and parts[-3] == 'content-hosting-configurations' and parts[-1] in ('active', 'purge'):
             rid, have, destroyed, what = parts[-2], ctx.haveContentHostingConfiguration, ctx.wasContentHostingConfigurationDestroyed, 'Content Hosting Configuration'
+        elif request.method == 'PUT' and parts[-2] == 'content-publishing-configurations':
+            rid, have, destroyed, what = parts[-1], ctx.haveContentPublishingConfiguration, ctx.wasContentPublishingConfigurationDestroyed, 'Content Publishing Configuration'
+        elif request.method == 'POST' and parts[-3] == 'content-publishing-configurations' and parts[-1] in ('active', 'purge'):
+            rid, have, destroyed, what = parts[-2], ctx.haveContentPublishingConfiguration, ctx.wasContentPublishingConfigurationDestroyed, 'Content Publishing Configuration'
         else:
             return None
         if not self.__valid_id(rid) or have(rid):
@@ -493,35 +504,187 @@ class M3Server:
         store.delete(afResourceId)
         raise NoProblemException(status_code=204, media_type='application/json')
 
-    #### Content Publishing Configurations (clause 4.5.5, uplink): this AS holds none ####
+    #### Content Publishing Configurations (TS 26.512 clause 4.5.5, uplink) ####
     async def enumerate_content_publishing_configurations(self, request=None):
-        '''GET .../content-publishing-configurations: this AS holds none (clause 4.5.5.2: an empty array)'''
-        self.__ready(request)
-        return []
+        '''M3 Handler for "GET .../content-publishing-configurations": a JSON array of resource identifiers, empty if there are none (clause 4.5.5.2)'''
+        ctx = self.__ready(request)
+        await self.__no_body(request)
+        ctx.appLog().info("Getting list of content publishing configurations...")
+        return list(ctx.getContentPublishingConfigurationIds())
 
     async def create_content_publishing_configuration(self, afResourceId, content_publishing_configuration, request=None):
-        self.__ready(request)
-        self.__cannot_provision(request, 'A Content Publishing Configuration')
+        '''M3 Handler for "POST .../content-publishing-configurations/{afResourceId}" (clause 4.5.5.3)
 
-    # no resource ever existed at the other URLs: 404 (clauses 4.5.5.5 to 4.5.5.9)
+        Content-Type: application/json
+        Expects an ApplicationServerContentPublishingConfiguration JSON object as the body.
+
+        Responds with an empty body and 201, 409 if it exists, 400 if a referenced resource is invalid, 410 if it was destroyed before.
+        '''
+        ctx = self.__ready(request)
+        self.__check_id(request, afResourceId)
+        if self.__media_type(request) != 'application/json':
+            raise ProblemException(status_code=415, title='Invalid media type', instance=request.url.path)
+        self.__check_publishing_schema(request, content_publishing_configuration)
+        if ctx.haveContentPublishingConfiguration(afResourceId):
+            raise ProblemException(status_code=409, title='Content Publishing Configuration Already Exists', instance=request.url.path)
+        if ctx.wasContentPublishingConfigurationDestroyed(afResourceId):
+            raise ProblemException(status_code=410, title='Content Publishing Configuration Gone', instance=request.url.path)
+        ctx.appLog().info("Adding content publishing configuration %s..."%(afResourceId))
+        try:
+            ctx.addContentPublishingConfiguration(afResourceId, content_publishing_configuration)
+        except Context.ValueError as err:
+            # a referenced resource is invalid: the resource stays uncreated
+            raise ProblemException(status_code=400, title='Invalid Content Publishing Configuration', detail=str(err), instance=request.url.path, invalid_params=[{'param': err.args[1], 'reason': err.args[0]}])
+        except Context.ConfigError as err:
+            raise ProblemException(status_code=500, title='Error in Content Publishing Configuration', detail=str(err), instance=request.url.path)
+        wp = ctx.webProxy()
+        # Start or reload the web proxy server; a configuration that the proxy cannot use is not kept (OpenAPI table of the operation: 500)
+        try:
+            if not wp.daemonRunning():
+                ctx.appLog().info("Starting proxy daemon...")
+                ok = await wp.writeConfiguration() and await wp.startDaemon()
+            else:
+                ctx.appLog().info("Reloading proxy daemon...")
+                ok = await wp.reloadAndWait() is True
+        except Exception as err:
+            ctx.appLog().error("The web proxy could not use the Content Publishing Configuration %s: %s", afResourceId, err)
+            ok = False
+        if not ok:
+            ctx.restoreContentPublishingConfiguration(afResourceId, None)
+            ctx.forgetDestroyedContentPublishingConfiguration(afResourceId)
+            await self.__reload(ctx, afResourceId)
+            raise ProblemException(status_code=500, title='Internal Server Error', detail='The web proxy cannot realise this Content Publishing Configuration', instance=request.url.path)
+        raise NoProblemException(status_code=201, media_type='application/json', headers={'Location': str(request.url)})
+
     async def replace_content_publishing_configuration(self, afResourceId, content_publishing_configuration, request=None):
-        self.__ready(request)
-        self.__gone_or_missing(request, False, 'Content Publishing Configuration')
+        '''M3 Handler for "PUT .../content-publishing-configurations/{afResourceId}" (clause 4.5.5.5)
+
+        Responds with 200 and an empty body, 204 if unchanged, 400 if a referenced resource is invalid (state kept), 410 if destroyed before, 404 if it never existed.
+        '''
+        ctx = self.__ready(request)
+        self.__check_id(request, afResourceId)
+        # clause 4.5.5.5: 410 or 404 for a resource that is not there, whatever the body is
+        previous = ctx.findContentPublishingConfiguration(afResourceId)
+        if previous is None:
+            self.__gone_or_missing(request, ctx.wasContentPublishingConfigurationDestroyed(afResourceId), 'Content Publishing Configuration')
+        self.__check_publishing_schema(request, content_publishing_configuration)
+        if previous == content_publishing_configuration:
+            raise NoProblemException(status_code=204, media_type='application/json')
+        ctx.appLog().info("Updating content publishing configuration %s..."%(afResourceId))
+        active = ctx.isContentPublishingConfigurationActive(afResourceId)
+        try:
+            if ctx.updateContentPublishingConfiguration(afResourceId, content_publishing_configuration) is not True:
+                # the representation is identical to the current one although the objects differ (clause 4.5.5.5: a "no-op")
+                raise NoProblemException(status_code=204, media_type='application/json')
+        except Context.ValueError as err:
+            raise ProblemException(status_code=400, title='Invalid Content Publishing Configuration', detail=str(err), instance=request.url.path, invalid_params=[{'param': err.args[1], 'reason': err.args[0]}])
+        except Context.ConfigError as err:
+            raise ProblemException(status_code=500, title='Error in Content Publishing Configuration', detail=str(err), instance=request.url.path)
+        if not await self.__reload(ctx, afResourceId):
+            # the update is not kept: the state is the one immediately before the operation
+            ctx.restoreContentPublishingConfiguration(afResourceId, previous, active)
+            await self.__reload(ctx, afResourceId)
+            raise ProblemException(status_code=500, title='Internal Server Error', detail='The web proxy cannot realise this Content Publishing Configuration', instance=request.url.path)
+        raise NoProblemException(status_code=200, media_type='application/json')
 
     async def destroy_content_publishing_configuration(self, afResourceId, request=None):
-        self.__ready(request)
-        self.__gone_or_missing(request, False, 'Content Publishing Configuration')
+        '''M3 Handler for "DELETE .../content-publishing-configurations/{afResourceId}" (clause 4.5.5.6)
+
+        Responds with 204; 410 if destroyed before, 404 if it never existed.
+        '''
+        ctx = self.__ready(request)
+        await self.__no_body(request)
+        self.__check_id(request, afResourceId)
+        if not ctx.haveContentPublishingConfiguration(afResourceId):
+            self.__gone_or_missing(request, ctx.wasContentPublishingConfigurationDestroyed(afResourceId), 'Content Publishing Configuration')
+        ctx.appLog().info("Deleting content publishing configuration %s..."%(afResourceId))
+        wp = ctx.webProxy()
+        ctx.deleteContentPublishingConfiguration(afResourceId)
+        # as for a Content Hosting Configuration: destroyed from here on, and a proxy that cannot follow is reported
+        try:
+            await wp.purgeContentPublishingAll(afResourceId)
+            reloaded = await wp.reloadAndWait() is True
+        except Exception as err:
+            ctx.appLog().error("The web proxy could not release the Content Publishing Configuration %s: %s", afResourceId, err)
+            reloaded = False
+        if not reloaded:
+            raise ProblemException(status_code=500, title='Internal Server Error', detail='The Content Publishing Configuration is destroyed but the web proxy could not release it', instance=request.url.path)
+        raise NoProblemException(status_code=204, media_type='application/json')
 
     async def interrogate_content_publishing_configuration_state(self, afResourceId, request=None):
-        self.__ready(request)
-        self.__gone_or_missing(request, False, 'Content Publishing Configuration')
+        '''M3 Handler for "GET .../content-publishing-configurations/{afResourceId}/active" (clause 4.5.5.8)
+
+        Responds with 200 and a JSON boolean (true for active); 410 if destroyed before, 404 if it never existed.
+        '''
+        ctx = self.__ready(request)
+        self.__check_id(request, afResourceId)
+        await self.__no_body(request)
+        if not ctx.haveContentPublishingConfiguration(afResourceId):
+            self.__gone_or_missing(request, ctx.wasContentPublishingConfigurationDestroyed(afResourceId), 'Content Publishing Configuration')
+        return ctx.isContentPublishingConfigurationActive(afResourceId)
 
     async def modify_content_publishing_configuration_state(self, afResourceId, body, request=None):
-        self.__ready(request)
-        self.__gone_or_missing(request, False, 'Content Publishing Configuration')
+        '''M3 Handler for "POST .../content-publishing-configurations/{afResourceId}/active" (clause 4.5.5.7)
+
+        The body is a single JSON boolean, true for active. The state changes at once (204, also when it is in the requested state already): the
+        answer is given when the web proxy uses the new state, so there is no change "in progress" to answer 202 for (the OpenAPI response table of
+        the operation lists 204 only and takes precedence, TS 26.512 annex C.1).
+        410 if destroyed before, 404 if it never existed, 400 if the body is not a boolean, 415 if it is not application/json.
+        '''
+        ctx = self.__ready(request)
+        self.__check_id(request, afResourceId)
+        if not ctx.haveContentPublishingConfiguration(afResourceId):
+            self.__gone_or_missing(request, ctx.wasContentPublishingConfigurationDestroyed(afResourceId), 'Content Publishing Configuration')
+        if self.__media_type(request) != 'application/json':
+            raise ProblemException(status_code=415, title='Invalid media type', instance=request.url.path)
+        # the clause asks for a single JSON boolean: the framework would also accept strings such as "yes", so the body is read again
+        try:
+            desired = await request.json()
+        except ValueError:
+            desired = None
+        if not isinstance(desired, bool):
+            raise ProblemException(status_code=400, title='Bad Request', detail='The request body has to be a JSON boolean', instance=request.url.path)
+        if ctx.setContentPublishingConfigurationActive(afResourceId, desired):
+            ctx.appLog().info("Content publishing configuration %s is now %s"%(afResourceId, 'active' if desired else 'inactive'))
+            if not await self.__reload(ctx, afResourceId):
+                # the stored state follows what the proxy serves
+                ctx.setContentPublishingConfigurationActive(afResourceId, not desired)
+                await self.__reload(ctx, afResourceId)
+                raise ProblemException(status_code=500, title='Internal Server Error', detail='The web proxy could not be reloaded', instance=request.url.path)
+        raise NoProblemException(status_code=204, media_type='application/json')
 
     async def purge_content_publishing_cache(self, afResourceId, pattern, value=None, request=None):
-        self.__ready(request)
-        self.__gone_or_missing(request, False, 'Content Publishing Configuration')
+        '''M3 Handler for "POST .../content-publishing-configurations/{afResourceId}/purge" (clause 4.5.5.9)
+
+        Body: application/x-www-form-urlencoded with one key-value pair, pattern=<regular expression>.
+
+        Responds with 200 and the number of cache entries purged, 204 if none, 400 if the body or the expression is malformed, 410 if the
+        configuration was destroyed, 404 if it never existed.
+        '''
+        ctx = self.__ready(request)
+        self.__check_id(request, afResourceId)
+        if not ctx.haveContentPublishingConfiguration(afResourceId):
+            self.__gone_or_missing(request, ctx.wasContentPublishingConfigurationDestroyed(afResourceId), 'Content Publishing Configuration')
+        if self.__media_type(request) != 'application/x-www-form-urlencoded':
+            raise ProblemException(status_code=415, title='Invalid media type', instance=request.url.path)
+        body = getattr(request.state, 'raw_body', None)
+        problem = purge_form_problem(body) if body is not None else None
+        if problem is not None:
+            raise ProblemException(status_code=400, title='Bad Request', detail=problem, instance=request.url.path, invalid_params=[{'param': 'body', 'reason': problem}])
+        if pattern is None or len(pattern) == 0:
+            raise ProblemException(status_code=400, title='Bad Request', detail='The request body has to carry the key pattern with a regular expression', instance=request.url.path, invalid_params=[{'param': 'pattern', 'reason': 'missing'}])
+        try:
+            result = await ctx.webProxy().purgeContentPublishing(afResourceId, pattern)
+        except regex.error as err:
+            raise ProblemException(title='Bad Request', status_code=400, instance=request.url.path, detail='Bad regex: '+str(err), invalid_params=[{'param': 'pattern', 'reason': str(err)}])
+        except WebProxyRegexTimeout as err:
+            raise ProblemException(title='Bad Request', status_code=400, instance=request.url.path, detail=str(err), invalid_params=[{'param': 'pattern', 'reason': 'too expensive to match'}])
+        except WebProxyError as err:
+            raise ProblemException(title='Internal Error', status_code=500, instance=request.url.path, detail='Regex failed to compile: '+str(err))
+        except Exception as err:
+            raise ProblemException(title='Internal Error', status_code=500, instance=request.url.path, detail='Exception while purging content: '+str(err))
+        if result == 0:
+            raise NoProblemException(status_code=204)
+        return result
 
 server = M3Server()

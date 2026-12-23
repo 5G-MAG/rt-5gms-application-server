@@ -226,7 +226,7 @@ async def __app(context):
             expected = 'application/x-pem-file'
         elif path.endswith('/purge'):
             expected = 'application/x-www-form-urlencoded'
-        elif '/content-hosting-configurations/' in path:
+        elif '/content-hosting-configurations/' in path or '/content-publishing-configurations/' in path:
             expected = 'application/json'
         got = request.headers.get('content-type', '').split(';')[0].strip()
         if expected is not None and got != expected:
