@@ -220,6 +220,7 @@ class ReportConfig(object):
         self.duration = self.__seconds(entry.get('reportingDuration'))
         self.sampling_period = self.__seconds(entry.get('samplingPeriod')) or 0
         self.url_filters = [str(p) for p in entry.get('urlFilters') or []]
+        self.location_filter = entry.get('locationFilter') or []
         self.terms = self.__terms(self.cmcd_class, entry.get('metrics'))
         self.unevaluable: List[str] = []
         self.positive = self.__thresholds(entry.get('positiveCrossingThresholds'), 'positiveCrossingThresholds')
@@ -509,7 +510,13 @@ class MetricsReporter(object):
             self.__log.warning('Service Access Information of %s: the AF answered %d', external_service_id, response.status_code)
 
     def __activate(self, config: ReportConfig) -> bool:
-        '''TS 26.510 clause 5.3.5.1: active at 100 percent; below that a random number in 0 to 100 has to be lower than the percentage'''
+        '''TS 26.510 clause 5.3.5.1: active at 100 percent; below that a random number in 0 to 100 has to be lower than the percentage
+
+        A configuration with a locationFilter is never active: the metrics are to be collected only when the UE is located in the locations of the
+        filter (TS 26.510 clause 5.2.11.1), and the AS sees the address of a request, not the location of the UE.
+        '''
+        if config.location_filter:
+            return False
         return config.sample_percentage >= 100 or self.__random() * 100 < config.sample_percentage
 
     def __configurations_changed(self, external_service_id: str, previous: List[ReportConfig], current: List[ReportConfig]) -> None:

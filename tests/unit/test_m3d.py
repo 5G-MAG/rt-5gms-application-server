@@ -343,6 +343,46 @@ class Reporting(unittest.TestCase):
         request, = self.af.reports()
         self.assertEqual(json.loads(request.content)['sessions'][0]['sessionId'], 'in')
 
+    # TS 26.510 clause 5.2.11.1: with a locationFilter the metrics reporting entity collects the metrics only when the UE is located in the locations
+    # of the filter. The AS sees the address of a request, not the location of the UE, so it cannot tell that the UE is inside: it collects nothing
+    # for such a configuration (case 7bad0d1abb82).
+    LOCATION_FILTER = [{'nwAreaInfo': {'ncgis': [{'plmnId': {'mcc': '001', 'mnc': '01'}, 'nrCellId': '000000001'}]}}]
+
+    def test_case_7bad0d1abb82_a_configuration_with_a_location_filter_is_not_reported_by_the_as(self):
+        reporter = self.reporter(config_entry('object', locationFilter=self.LOCATION_FILTER))
+        self.sample(reporter)
+        self.clock.now += 61
+        run(reporter.flush())
+        self.assertEqual(self.af.reports(), [])
+
+    def test_case_7bad0d1abb82_a_configuration_without_a_location_filter_is_reported(self):
+        reporter = self.reporter(config_entry('object'), config_entry('request', locationFilter=self.LOCATION_FILTER))
+        self.sample(reporter)
+        self.clock.now += 61
+        run(reporter.flush())
+        request, = self.af.reports()
+        self.assertTrue(request.url.path.endswith('/mrc-object'))
+
+    def test_case_7bad0d1abb82_an_empty_location_filter_is_no_filter(self):
+        reporter = self.reporter(config_entry('object', locationFilter=[]))
+        self.sample(reporter)
+        self.clock.now += 61
+        run(reporter.flush())
+        self.assertEqual(len(self.af.reports()), 1)
+
+    def test_case_7bad0d1abb82_a_location_filter_added_to_a_configuration_stops_its_reports(self):
+        reporter = self.reporter(config_entry('object'))
+        self.sample(reporter, sid='before')
+        self.af.sai_body = sai(config_entry('object', locationFilter=self.LOCATION_FILTER))
+        self.af.sai_headers = {'ETag': '"v2"', 'Cache-Control': 'max-age=30'}
+        self.clock.now += 31
+        run(reporter.refresh_due())
+        self.sample(reporter, sid='after')
+        self.clock.now += 61
+        run(reporter.flush())
+        for request in self.af.reports():
+            self.assertNotIn('after', request.content.decode())
+
     def test_the_start_offset_the_duration_the_sampling_period_and_the_url_filter_apply(self):
         reporter = self.reporter(config_entry('object', reportingStartOffset=10, reportingDuration=20, samplingPeriod=5, urlFilters=['seg']))
         start = self.clock.now
