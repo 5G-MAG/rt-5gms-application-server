@@ -306,6 +306,23 @@ class Refusals(Fixture):
                 self.assertFalse(self.ctx.wasContentPublishingConfigurationDestroyed(name))
 
 
+class EdgeEnabled(Fixture):
+    '''e0a0aaa6949a: an AS that is an EAS (the section 5gms_as.edge names an EES) can realise a contribution configuration as EAS instances'''
+    def test_an_edge_enabled_as_accepts_the_edge_resources_configuration_e0a0aaa6949a(self):
+        contribution = [dict(cpc_dict()['contributionConfigurations'][0], edgeResourcesConfigurationId='edge1')]
+        self.assertEqual(self.create('p1', contributionConfigurations=contribution), 500)
+        self.assertFalse(self.ctx.haveContentPublishingConfiguration('p1'))
+        with open(self.config, 'a') as fh:
+            fh.write('\n[5gms_as.edge]\nees_url = https://ees.example.net/\neas_id = urn:example:5gms-as\nendpoint_fqdn = as1.edge.example.net\n')
+        self.ctx = Context(self.config)
+        self.ctx.setAppLog(logging.getLogger('test'))
+        self.server.setContext(self.ctx)
+        self.ctx.setWebProxy(self.proxy)
+        self.assertTrue(self.ctx.edgeEnabled())
+        self.assertEqual(self.create('p1', contributionConfigurations=contribution), 201)
+        self.assertTrue(self.ctx.haveContentPublishingConfiguration('p1'))
+
+
 class RealisationBase(Fixture):
     def realise(self):
         proxy = bare_proxy(OpenRestyWebProxy, self.ctx)

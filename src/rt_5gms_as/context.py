@@ -829,8 +829,8 @@ class Context(object):
         # what is acceptable but not realised by this AS
         pulling = [contribution for contribution, mode in contributions if mode == 'PULL']
         for contribution, mode in contributions:
-            if contribution.edge_resources_configuration_id is not None:
-                raise Context.ConfigError('This 5GMS AS cannot realise a contribution configuration as EAS instances (edgeResourcesConfigurationId)')
+            if contribution.edge_resources_configuration_id is not None and not self.edgeEnabled():
+                raise Context.ConfigError('This 5GMS AS is not edge-enabled (the section 5gms_as.edge names no EES): it cannot realise a contribution configuration as EAS instances (edgeResourcesConfigurationId)')
             if contribution.entry_point is not None and contribution.entry_point.protocol not in (None, CONTRIBUTION_PROTOCOL):
                 raise Context.ConfigError('This 5GMS AS can only receive contributions by the DASH-IF push protocol %s' % CONTRIBUTION_PROTOCOL)
             if mode == 'PUSH' and urlparse(str(contribution.base_url)).scheme == 'https' and contribution.certificate_id is None:
