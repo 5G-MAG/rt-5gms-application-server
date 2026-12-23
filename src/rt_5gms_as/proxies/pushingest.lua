@@ -321,8 +321,9 @@ local function init_missing(cfg, rel)
 end
 
 -- Push distribution (TS 26.510 table 8.8.3.1-1, distribution mode PUSH; TS 26.512 clauses 4.10A and 8.3): this AS is the ingest source of the
--- downstream AS. The object is sent with one HTTP POST to the distribution baseURL and the mapped path (DASH-IF clauses 5.1, 5.2 and 6.2: User-Agent,
--- one object in each request, the MIME type of table 6). It is sent after the response to the source, from a copy (a hard link) of the body.
+-- downstream AS. The object is sent with one HTTP POST (PUT for the egest of a Content Publishing Configuration, TS 26.512 clauses 5.1 and 8.6) to the
+-- distribution baseURL and the mapped path (DASH-IF clauses 5.1, 5.2 and 6.2: User-Agent, one object in each request, the MIME type of table 6). It is
+-- sent after the response to the source, from a copy (a hard link) of the body.
 local function push_downstream(premature, job)
     if premature then return end
     local fh = io.open(job.file, "rb")
@@ -336,7 +337,7 @@ local function push_downstream(premature, job)
     -- clause 5.3: a timeout in the order of a segment duration (1 to 6 seconds) for establishing the connection
     httpc:set_timeouts(6000, 60000, 60000)
     local res, err = httpc:request_uri(job.url, {
-        method = "POST",
+        method = job.method,
         body = function() return fh:read(65536) end,
         headers = {["Content-Length"] = tostring(size), ["Content-Type"] = job.ctype, ["User-Agent"] = "rt-5gms-as", ["DASH-IF-Ingest"] = "1.1"},
     })
@@ -349,7 +350,7 @@ local function push_downstream(premature, job)
     end
 end
 
-local function push_downstream_later(cfg, src, base, msegs)
+local function push_downstream_later(cfg, src, base, msegs, method)
     local copy = cfg.tmp .. "/p" .. unique()
     if C.link(src, copy) ~= 0 then
         ngx.log(ngx.ERR, "push distribution: no copy of the object (errno ", ffi.errno(), ")")
@@ -360,7 +361,7 @@ local function push_downstream_later(cfg, src, base, msegs)
     local url = base .. table.concat(escaped, "/")
     local ext = url:match("%.([^./?]+)$")
     local ctype = (ext and content_types[ext:lower()]) or ngx.var.content_type or "application/octet-stream"
-    local ok, err = ngx.timer.at(0, push_downstream, {url = url, file = copy, ctype = ctype})
+    local ok, err = ngx.timer.at(0, push_downstream, {url = url, file = copy, ctype = ctype, method = method or "POST"})
     if not ok then
         os.remove(copy)
         ngx.log(ngx.ERR, "push distribution: cannot start the transfer: ", err)
@@ -470,7 +471,7 @@ function pushingest.handle(cfg)
                 record_lifetime(d.meta, msegs, pushingest.lifetime(ngx.var.http_cache_control, ngx.var.http_expires, ngx.time()))
             end
         else
-            push_downstream_later(cfg, src, d.url, msegs)
+            push_downstream_later(cfg, src, d.url, msegs, d.method)
         end
     end
     if status == 200 and rel:match("%.mpd$") and #segs >= 1 and cfg.check_init then

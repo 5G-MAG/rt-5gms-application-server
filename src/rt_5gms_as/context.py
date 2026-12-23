@@ -818,8 +818,6 @@ class Context(object):
         pulling = [contribution for contribution, mode in contributions if mode == 'PULL']
         if pulling:
             raise Context.ConfigError('This 5GMS AS cannot pull a contribution from a downstream AS')
-        if egest.mode == 'PUSH':
-            raise Context.ConfigError('This 5GMS AS cannot push content to an egest baseURL')
         for contribution, mode in contributions:
             if contribution.edge_resources_configuration_id is not None:
                 raise Context.ConfigError('This 5GMS AS cannot realise a contribution configuration as EAS instances (edgeResourcesConfigurationId)')

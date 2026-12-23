@@ -433,5 +433,87 @@ class Caching(RealisationBase):
         self.assertEqual((rules[0]['noCache'], rules[0]['maxAge']), (False, 60))
 
 
+PUSH_EGEST = {'mode': 'PUSH', 'protocol': IF1, 'baseURL': 'http://ap.example.net/ingest/up1/'}
+
+
+class EgestByPush(RealisationBase):
+    '''Egest by the DASH-IF push protocol (TS 26.512 V19.3.0 clause 8.6): the AS publishes each contributed object to the egest baseURL'''
+    def distributions(self, text, location='location "/m4u/ps1/"'):
+        return self.ingest_json(text, location)['distributions']
+
+    def test_an_egest_by_interface_1_is_a_configuration_this_as_realises_8658e710eb90(self):
+        # clause 8.6: "If EgestConfiguration.protocol is set to http://dashif.org/ingest/v1.2/interface-1 or http://dashif.org/ingest/v1.2/interface-2 in the
+        # Content Publishing Configuration, media resources shall be published by the 5GMSu AS to the 5GMSu Application Provider at reference point M2u or
+        # to an upstream 5GMSu AS at reference point M10u as specified in the DASH-IF Live Media Ingest specification [3]."
+        self.assertEqual(self.create('p1', egestConfiguration=PUSH_EGEST), 201)
+        self.assertTrue(self.ctx.haveContentPublishingConfiguration('p1'))
+
+    def test_each_object_is_published_with_the_method_put_to_the_egest_base_url_f3c6e608aea3_8658e710eb90(self):
+        # clause 8.6: "each media resource uploaded at reference point M4u shall be published to the 5GMSu Application Provider at the URL formed by replacing
+        # the prefix ContributionConfiguration.baseURL of its URL at M4u with that of the corresponding EgestConfiguration.baseURL"; clause 5.1: "push-based and
+        # initiated by the 5GMSu AS using the HTTP PUT method"
+        self.assertEqual(self.create('p1', egestConfiguration=PUSH_EGEST), 201)
+        servers, text = self.realise()
+        self.assertEqual(self.distributions(text), [{'url': 'http://ap.example.net/ingest/up1/', 'rules': [], 'method': 'PUT'}])
+        # nothing is stored or served here: no server of the egest host, and no store of objects
+        self.assertNotIn('ap.example.net;', text)
+        self.assertNotIn('alias', text)
+        self.assertEqual(sorted(name for server in servers.values() for name in server.hostnames), ['up.example.net'])
+
+    def test_a_push_distribution_of_a_hosting_configuration_keeps_the_method_post(self):
+        proxy = bare_proxy(OpenRestyWebProxy, self.ctx)
+        from rt_5gms_as.proxies.openresty import OpenRestyPushIngestConfig
+        ingest = OpenRestyPushIngestConfig(self.ctx, '/ingest/', 'ps1', self.dir.name, IF1)
+        ingest.addPushDistribution('http://downstream.example.net/in', [])
+        self.assertEqual(ingest.distributions, [{'url': 'http://downstream.example.net/in/', 'rules': []}])
+
+    def test_the_entry_point_that_was_contributed_is_published_at_the_egest_entry_point_3046329d3772(self):
+        # clause 8.6: "If the 5GMSu Application Provider has provisioned an egest Media Entry Point, and if such document has been contributed to or produced by
+        # 5GMSu AS, the 5GMSu AS shall publish this document to the URL formed by the concatenation of EgestConfiguration.baseURL with
+        # EgestConfiguration.entryPoint.relativePath, as specified in table 8.9.3.1-1 of TS 26.510 [56]."
+        contribution = [dict(cpc_dict()['contributionConfigurations'][0], entryPoint={'relativePath': 'in/manifest.mpd', 'contentType': 'application/dash+xml'})]
+        egest = dict(PUSH_EGEST, entryPoint={'relativePath': 'live/main.mpd', 'contentType': 'application/dash+xml'})
+        self.assertEqual(self.create('p1', contributionConfigurations=contribution, egestConfiguration=egest), 201)
+        distribution = self.distributions(self.realise()[1])[0]
+        self.assertEqual(distribution['rules'], [[r'^/m4u/ps1/in/manifest\.mpd$', '/m4u/ps1/live/main.mpd']])
+        # the other objects keep their path below the base URL (the rule applies to the entry point only)
+        import re
+        self.assertIsNone(re.match(distribution['rules'][0][0], '/m4u/ps1/in/manifest.mpd.old'))
+        self.assertIsNone(re.match(distribution['rules'][0][0], '/m4u/ps1/in/manifestxmpd'))
+
+    def test_without_a_contributed_or_provisioned_entry_point_the_prefix_is_replaced_alone_3046329d3772(self):
+        for number, (name, contribution_point, egest_point) in enumerate((('only the egest has one', None, {'relativePath': 'live/main.mpd', 'contentType': 'application/dash+xml'}),
+                                                      ('only the contribution has one', {'relativePath': 'in/manifest.mpd', 'contentType': 'application/dash+xml'}, None),
+                                                      ('both are the same', {'relativePath': 'a/m.mpd', 'contentType': 'application/dash+xml'},
+                                                       {'relativePath': 'a/m.mpd', 'contentType': 'application/dash+xml'}))):
+            with self.subTest(name):
+                contribution = [dict(cpc_dict()['contributionConfigurations'][0])]
+                if contribution_point is not None:
+                    contribution[0]['entryPoint'] = contribution_point
+                egest = dict(PUSH_EGEST)
+                if egest_point is not None:
+                    egest['entryPoint'] = egest_point
+                self.assertEqual(self.create('p%d' % number, contributionConfigurations=contribution, egestConfiguration=egest), 201)
+                self.assertEqual(self.distributions(self.realise()[1])[0]['rules'], [])
+                self.ctx.setContentPublishingConfigurationActive('p%d' % number, False)
+
+    def test_each_contribution_has_its_own_entry_point_rule_3046329d3772(self):
+        first = dict(cpc_dict()['contributionConfigurations'][0], entryPoint={'relativePath': 'a.mpd', 'contentType': 'application/dash+xml'})
+        second = dict(first, contributionId='c2', baseURL='http://up2.example.net/other/', canonicalDomainName='up2.example.net', entryPoint={'relativePath': 'b/c.mpd', 'contentType': 'application/dash+xml'})
+        egest = dict(PUSH_EGEST, entryPoint={'relativePath': 'main.mpd', 'contentType': 'application/dash+xml'})
+        self.assertEqual(self.create('p1', contributionConfigurations=[first, second], egestConfiguration=egest), 201)
+        text = self.realise()[1]
+        self.assertEqual(self.distributions(text)[0]['rules'], [[r'^/m4u/ps1/a\.mpd$', '/m4u/ps1/main.mpd']])
+        self.assertEqual(self.distributions(text, 'location "/other/"')[0]['rules'], [[r'^/other/b/c\.mpd$', '/other/main.mpd']])
+
+    def test_what_this_as_cannot_publish_is_500_and_leaves_nothing(self):
+        for what, egest in (('interface 2: no DASH presentation manifest is produced', dict(PUSH_EGEST, protocol=IF2)),
+                            ('an egest baseURL with https', dict(PUSH_EGEST, baseURL='https://ap.example.net/ingest/up1/')),
+                            ('a protocol that is not for push', dict(PUSH_EGEST, protocol=PULL_EGEST))):
+            with self.subTest(what):
+                self.assertEqual(self.create('p1', egestConfiguration=egest), 500)
+                self.assertFalse(self.ctx.haveContentPublishingConfiguration('p1'))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -565,9 +565,15 @@ class OpenRestyPushIngestConfig(object):
             entry['meta'] = meta
         self.distributions.append(entry)
 
-    def addPushDistribution(self, url: str, rules: List[Tuple[str, str]]) -> None:
-        '''A distribution configuration of mode PUSH: every object is sent on to the downstream AS at this baseURL (TS 26.510 table 8.8.3.1-1)'''
-        self.distributions.append({'url': url if url.endswith('/') else url + '/', 'rules': [[a, b] for (a, b) in rules]})
+    def addPushDistribution(self, url: str, rules: List[Tuple[str, str]], method: Optional[str] = None) -> None:
+        '''A distribution configuration of mode PUSH: every object is sent on to the downstream AS at this baseURL (TS 26.510 table 8.8.3.1-1)
+
+        The method of the request is POST unless a method is given (the content egest of an uplink publishing configuration uses PUT).
+        '''
+        entry: Dict[str, Any] = {'url': url if url.endswith('/') else url + '/', 'rules': [[a, b] for (a, b) in rules]}
+        if method is not None:
+            entry['method'] = method
+        self.distributions.append(entry)
 
     def status_maps(self) -> Dict[str, str]:
         return {}
@@ -1019,7 +1025,14 @@ class OpenRestyWebProxy(WebProxyInterface):
                 if egest.mode == 'PULL':
                     ingest.addDistribution(objects, [], meta)
                 else:
-                    ingest.addPushDistribution(str(egest.base_url), [])
+                    # clause 8.6: each media resource is published at the egest baseURL in place of the contribution baseURL, the entry point document that
+                    # was contributed at the path that the egest entry point names (the object keeps its URL below the base otherwise), by HTTP PUT (clause 5.1)
+                    rules: List[Tuple[str, str]] = []
+                    contributed, published = contribution.entry_point, egest.entry_point
+                    if contributed is not None and published is not None and contributed.relative_path != published.relative_path:
+                        rules.append(('^' + regex.escape(ingest.path_prefix + unquote(contributed.relative_path)) + '$',
+                                      (ingest.path_prefix + unquote(published.relative_path)).replace('$', '$$')))
+                    ingest.addPushDistribution(str(egest.base_url), rules, 'PUT')
                 server_configs[key].addLocation(ingest)
         return True
 
