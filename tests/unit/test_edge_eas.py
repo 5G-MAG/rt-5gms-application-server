@@ -648,6 +648,143 @@ class Profile(unittest.TestCase):
             edge.from_context(FakeContext({**MINIMAL, (SECTION, 'eas_profile_file'): '/nonexistent/eas-profile.json'}))
 
 
+def edge_resources_configuration(**requirements):
+    '''An Edge Resources Configuration resource as the AF holds it (TS 26.510 V19.2.0 clause 8.6.3.1)'''
+    return {'edgeResourcesConfigurationId': 'erc-1', 'edgeManagementMode': 'EM_AF_DRIVEN', 'easRequirements': requirements}
+
+
+class EdgeResourcesConfiguration(unittest.TestCase):
+    '''TS 26.510 V19.2.0 clauses 8.8.3.1 (Content Hosting Configuration), 8.9.3.1 (Content Publishing Configuration) and 8.10.3.1 (RTC Configuration):
+    edgeResourcesConfigurationId "indicates that the Media AS supporting this ... shall be realised as a set of one or more EAS instances configured
+    per the referenced resource". The AS instance that is an EAS is configured per the Edge Resources Configuration: its EAS Profile is made from the
+    requirements of the resource (clause 8.6.3.3: "Requirements on the EAS Profile used by the Media AF or by the EEC to discover and select one or
+    more Media EAS instances").'''
+    def erc_file(self, content):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = os.path.join(directory.name, 'edge-resources.json')
+        with open(path, 'w') as fh:
+            fh.write(content if isinstance(content, str) else json.dumps(content))
+        return path
+
+    def registered_profile(self, resource, **options):
+        ees = FakeEes()
+        base = {(SECTION, 'ees_url'): EES, (SECTION, 'endpoint_fqdn'): 'as1.edge.example.net',
+                (SECTION, 'edge_resources_configuration_file'): self.erc_file(resource)}
+        base.update({(SECTION, k): v for k, v in options.items()})
+        run(registrar(ees, base).step())
+        return json.loads(ees.calls('POST')[0].content)['easProf']
+
+    def test_the_requirements_of_the_resource_are_the_attributes_of_the_profile_59da2c513744_736918b4e8ee_e0a0aaa6949a(self):
+        requirements = {'easId': 'urn:example:media-eas', 'easType': 'Media delivery', 'easFeatures': ['live', 'vod'],
+                        'serviceKpi': {'maxRespTime': 20, 'avail': 99}, 'serviceArea': {'geoArs': [{'shape': 'POINT', 'point': {'lon': 6.1, 'lat': 46.2}}]},
+                        'serviceAvailabilitySchedule': [{'dayOfWeek': 3, 'timeOfDayStart': '06:00:00Z', 'timeOfDayEnd': '23:00:00Z'}],
+                        'serviceContinuityScenarios': ['EXE_ACT', 'EXE_INAC']}
+        profile = self.registered_profile(edge_resources_configuration(**requirements))
+        self.assertEqual(profile, {'easId': 'urn:example:media-eas', 'flexEasType': 'Media delivery', 'easFeats': ['live', 'vod'],
+                                   'svcKpi': {'maxRespTime': 20, 'avail': 99}, 'svcArea': {'geoServAr': requirements['serviceArea']},
+                                   'scheds': requirements['serviceAvailabilitySchedule'], 'svcContSupp': ['EXE_ACT', 'EXE_INAC'],
+                                   'endPt': {'fqdn': 'as1.edge.example.net'}})
+
+    def test_the_type_is_5gms_as_when_the_resource_does_not_say_59da2c513744_736918b4e8ee_e0a0aaa6949a(self):
+        profile = self.registered_profile(edge_resources_configuration(easId='urn:example:media-eas'))
+        self.assertEqual(profile['flexEasType'], '5GMS AS')
+
+    def test_the_continuity_of_both_names_of_the_openapi_definition_is_taken_59da2c513744_736918b4e8ee_e0a0aaa6949a(self):
+        # the text of clause 8.6.3.3 names serviceContinuityScenarios; the OpenAPI definition TS26510_Maf_Provisioning_EdgeResources.yaml has that and
+        # serviceContinuitySupport, both with the ACRScenario of TS 29.558
+        profile = self.registered_profile(edge_resources_configuration(easId='x', serviceContinuityScenarios=['EXE_ACT'],
+                                                                       serviceContinuitySupport=['EXE_ACT', 'EXE_INAC']))
+        self.assertEqual(profile['svcContSupp'], ['EXE_ACT', 'EXE_INAC'])
+
+    def test_what_the_instance_is_configured_with_completes_the_resource_59da2c513744_736918b4e8ee_e0a0aaa6949a(self):
+        # the requirements do not name the provider of this instance; the file of the profile gives it
+        path = self.erc_file({'provId': 'provider-1', 'easFeats': ['live', 'vod', 'dvr']})
+        profile = self.registered_profile(edge_resources_configuration(easId='urn:example:media-eas', easFeatures=['live', 'vod'], easProviderIds=['provider-1']),
+                                          eas_profile_file=path)
+        self.assertEqual(profile['provId'], 'provider-1')
+        self.assertEqual(profile['easFeats'], ['live', 'vod', 'dvr'])
+
+    def test_an_instance_that_does_not_meet_the_resource_does_not_register_59da2c513744_736918b4e8ee_e0a0aaa6949a(self):
+        resource = edge_resources_configuration(easId='urn:example:media-eas', easType='Media delivery', easProviderIds=['provider-1'])
+        other_file = self.erc_file({'provId': 'provider-2'})
+        for name, options in (('another EASID', {'eas_id': 'urn:example:other'}), ('another type', {'eas_type': 'Other type'}),
+                              ('a provider that is not acceptable', {'eas_profile_file': other_file})):
+            with self.subTest(name):
+                with self.assertRaises(edge.EdgeConfigError) as raised:
+                    self.registered_profile(resource, **options)
+                self.assertIn('requirement', str(raised.exception))
+        # the same values as the resource's are fine
+        self.registered_profile(resource, eas_id='urn:example:media-eas', eas_type='Media delivery')
+
+    def test_a_resource_that_is_not_one_is_refused_59da2c513744_736918b4e8ee_e0a0aaa6949a(self):
+        for content in ('not json', '[]', {'edgeManagementMode': 'EM_AF_DRIVEN'}, {'easRequirements': []}, {'easRequirements': {'easFeatures': []}},
+                        {'easRequirements': {'nonsense': 1}}, {'easRequirements': {'easId': 5}}, {'easRequirements': {'easProviderIds': 'x'}}):
+            with self.subTest(content=content):
+                with self.assertRaises(edge.EdgeConfigError):
+                    self.registered_profile(content)
+        with self.assertRaises(edge.EdgeConfigError):
+            edge.from_context(FakeContext({**MINIMAL, (SECTION, 'edge_resources_configuration_file'): '/nonexistent/edge-resources.json'}))
+
+    def test_a_change_of_the_resource_is_sent_as_an_update_59da2c513744_736918b4e8ee_e0a0aaa6949a(self):
+        ees = FakeEes()
+        clock = Clock()
+        path = self.erc_file(edge_resources_configuration(easId='urn:example:media-eas', easFeatures=['live']))
+        ctx = FakeContext({(SECTION, 'ees_url'): EES, (SECTION, 'endpoint_fqdn'): 'as1.edge.example.net', (SECTION, 'edge_resources_configuration_file'): path})
+        reg = edge.from_context(ctx, clock=clock, transport=ees.transport())
+        run(reg.step())
+        with open(path, 'w') as fh:
+            json.dump(edge_resources_configuration(easId='urn:example:media-eas', easFeatures=['live', 'vod']), fh)
+        clock.now += 10
+        run(reg.step())
+        self.assertEqual(json.loads(ees.calls('PUT')[0].content)['easProf']['easFeats'], ['live', 'vod'])
+
+
+class DistributionWithEdgeResources(unittest.TestCase):
+    '''M3: what the AS does with a distribution that names an Edge Resources Configuration (TS 26.510 clause 8.8.3.1)'''
+    def context(self, edge_enabled):
+        from rt_5gms_as.context import Context
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = os.path.join(d.name, 'as.conf')
+        with open(path, 'w') as fh:
+            fh.write(ConfigurationFile.BASE.format(d=d.name) + (ConfigurationFile.EDGE.format(ees=EES) if edge_enabled else ''))
+        ctx = Context(path)
+        ctx.setAppLog(logging.getLogger('test'))
+        return ctx
+
+    @staticmethod
+    def chc(edge_id):
+        from rt_5gms_as.openapi_5g.models.application_server_content_hosting_configuration import ApplicationServerContentHostingConfiguration as CHC
+        from tests.unit.test_ingest_base_query import chc_dict
+        body = chc_dict('http://origin.example.com/p')
+        if edge_id is not None:
+            body['distributionConfigurations'][0]['edgeResourcesConfigurationId'] = edge_id
+        return CHC.model_validate(body)
+
+    def test_an_as_that_is_not_edge_enabled_does_not_support_a_distribution_that_needs_eas_instances_59da2c513744_736918b4e8ee_e0a0aaa6949a(self):
+        from rt_5gms_as.context import Context
+        ctx = self.context(False)
+        self.assertFalse(ctx.edgeEnabled())
+        with self.assertRaises(Context.ConfigError) as raised:
+            ctx.addContentHostingConfiguration('chc-1', self.chc('erc-1'))
+        self.assertIn('edge-enabled', str(raised.exception))
+        self.assertFalse(ctx.haveContentHostingConfiguration('chc-1'))
+
+    def test_an_edge_enabled_as_supports_it_59da2c513744_736918b4e8ee_e0a0aaa6949a(self):
+        ctx = self.context(True)
+        self.assertTrue(ctx.edgeEnabled())
+        ctx.addContentHostingConfiguration('chc-1', self.chc('erc-1'))
+        self.assertTrue(ctx.haveContentHostingConfiguration('chc-1'))
+
+    def test_a_distribution_without_the_reference_is_supported_by_any_as_59da2c513744_736918b4e8ee_e0a0aaa6949a(self):
+        for edge_enabled in (False, True):
+            with self.subTest(edge_enabled=edge_enabled):
+                ctx = self.context(edge_enabled)
+                ctx.addContentHostingConfiguration('chc-1', self.chc(None))
+                self.assertTrue(ctx.haveContentHostingConfiguration('chc-1'))
+
+
 class Credentials(unittest.TestCase):
     def test_the_as_presents_the_token_that_it_was_given_69b0bbeff909(self):
         # the OpenAPI definition of the API: security is none or oAuth2ClientCredentials (client credentials grant, RFC 6749 clause 4.4)

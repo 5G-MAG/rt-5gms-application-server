@@ -32,6 +32,7 @@ Configuration, in the section ``[5gms_as.edge]`` of the application configuratio
     endpoint_ipv6 = 2001:db8::10
     endpoint_uri = https://as1.edge.example.net/
     eas_profile_file = /etc/rt-5gms/as/eas-profile.json   # more attributes of the EAS Profile (TS 29.558 table 8.1.5.2.3-1), as JSON
+    edge_resources_configuration_file = /etc/rt-5gms/as/edge-resources.json   # the Edge Resources Configuration that this instance is configured per
     registration_lifetime = 3600                 # seconds of the registration that the AS proposes (default: none, the EES chooses)
     oauth_client_id = as1                        # client credentials grant at the authorization server, if the EES asks for a token
     oauth_client_secret = change-me
@@ -198,6 +199,51 @@ def check_profile(profile: Dict[str, Any]) -> Dict[str, Any]:
     return profile
 
 
+# the properties of the EASRequirements type (TS 26.510 V19.2.0 clause 8.6.3.3 and TS26510_Maf_Provisioning_EdgeResources.yaml, which has
+# serviceContinuitySupport next to serviceContinuityScenarios)
+REQUIREMENT_ATTRIBUTES = ('easProviderIds', 'easId', 'easType', 'easFeatures', 'serviceKpi', 'serviceArea', 'serviceAvailabilitySchedule',
+                          'serviceContinuityScenarios', 'serviceContinuitySupport')
+
+
+def profile_from_requirements(resource: Any) -> Dict[str, Any]:
+    '''The attributes of the EAS Profile that an Edge Resources Configuration asks for (TS 26.510 clause 8.6.3.3: "Requirements on the EAS Profile")
+
+    easId, easType (as flexEasType, a text), easFeatures (easFeats), serviceKpi (svcKpi), serviceArea (the geographical part of svcArea),
+    serviceAvailabilitySchedule (scheds) and the ACR scenarios (svcContSupp) are the attributes of the profile with the same meaning.
+    easProviderIds is not an attribute of the profile: it lists the acceptable providers, so the provider of the instance has to be one of them.
+    It is returned under its own name, for the caller to check and remove.
+    '''
+    resource = _object(resource, 'The Edge Resources Configuration')
+    if 'easRequirements' not in resource:
+        raise EdgeConfigError('The Edge Resources Configuration has no easRequirements (TS 26.510 table 8.6.3.1-1: 1..1)')
+    requirements = _object(resource['easRequirements'], 'easRequirements')
+    unknown = sorted(set(requirements) - set(REQUIREMENT_ATTRIBUTES))
+    if unknown:
+        raise EdgeConfigError('easRequirements has no property %s' % ', '.join(unknown))
+    profile: Dict[str, Any] = {}
+    if 'easId' in requirements:
+        profile['easId'] = _text(requirements['easId'], 'easId')
+    if 'easType' in requirements:
+        profile['flexEasType'] = _text(requirements['easType'], 'easType')
+    if 'easFeatures' in requirements:
+        profile['easFeats'] = _list(requirements['easFeatures'], 'easFeatures', _text)
+    if 'serviceKpi' in requirements:
+        profile['svcKpi'] = _object(requirements['serviceKpi'], 'serviceKpi')
+    if 'serviceArea' in requirements:
+        profile['svcArea'] = {'geoServAr': _object(requirements['serviceArea'], 'serviceArea')}
+    if 'serviceAvailabilitySchedule' in requirements:
+        profile['scheds'] = _list(requirements['serviceAvailabilitySchedule'], 'serviceAvailabilitySchedule', _object)
+    scenarios: List[Any] = []
+    for name in ('serviceContinuityScenarios', 'serviceContinuitySupport'):
+        if name in requirements:
+            scenarios += [v for v in _list(requirements[name], name, _text) if v not in scenarios]
+    if scenarios:
+        profile['svcContSupp'] = scenarios
+    if 'easProviderIds' in requirements:
+        profile['easProviderIds'] = _list(requirements['easProviderIds'], 'easProviderIds', _text)
+    return profile
+
+
 def _names(value: Optional[str]) -> List[str]:
     '''A list option: the values are separated by blanks or commas'''
     return [v for v in re.split(r'[\s,]+', value or '') if v]
@@ -230,6 +276,18 @@ class Settings(object):
     @staticmethod
     def __profile(context: Any, get: Callable[..., str]) -> Dict[str, Any]:
         profile: Dict[str, Any] = {}
+        # the instance is configured per the Edge Resources Configuration that it is an EAS instance of
+        derived: Dict[str, Any] = {}
+        resource_file = get('edge_resources_configuration_file')
+        if resource_file:
+            try:
+                with open(resource_file, 'r', encoding='utf-8') as fh:
+                    derived = profile_from_requirements(json.load(fh))
+            except (OSError, ValueError) as err:
+                # EdgeConfigError is a ValueError: what the file says that is not usable is reported with the name of the file too
+                raise EdgeConfigError('The Edge Resources Configuration in %s is not usable: %s' % (resource_file, err))
+        providers = derived.pop('easProviderIds', [])
+        profile.update(derived)
         profile_file = get('eas_profile_file')
         if profile_file:
             try:
@@ -252,6 +310,14 @@ class Settings(object):
         if get('eas_type'):
             profile.pop('type', None)
             profile['flexEasType'] = get('eas_type')
+        # the profile of an instance that is configured per a resource says what the resource requires of it
+        for name in ('easId', 'flexEasType'):
+            if name in derived and profile.get(name) != derived[name]:
+                raise EdgeConfigError('The EAS Profile has %s %r, which does not meet the requirement of the Edge Resources Configuration: %r'
+                                      % (name, profile.get(name), derived[name]))
+        if providers and 'provId' in profile and profile['provId'] not in providers:
+            raise EdgeConfigError('The provider %r of the EAS does not meet the requirement of the Edge Resources Configuration (easProviderIds): %s'
+                                  % (profile['provId'], ', '.join(providers)))
         if 'type' not in profile and 'flexEasType' not in profile:
             profile['flexEasType'] = DEFAULT_EAS_TYPE
         return profile

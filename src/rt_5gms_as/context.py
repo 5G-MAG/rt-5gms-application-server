@@ -437,6 +437,10 @@ class Context(object):
         except ValueError:
             raise Context.ConfigError('The option supports_l4s of the section 5gms_as has to be true or false')
 
+    def edgeEnabled(self) -> bool:
+        '''Whether this AS is edge-enabled: the section 5gms_as.edge names the EES that the AS registers with as an Edge Application Server'''
+        return bool((self.getConfigVar('5gms_as.edge', 'ees_url', '') or '').strip())
+
     def getConfigVar(self, section, varname, default=None):
         '''Get a configuration variable from the application configuration
 
@@ -609,6 +613,11 @@ class Context(object):
                 raise Context.ValueError('Content Preparation Template %s not found'%(distrib.content_preparation_template_id), 'distributionConfigurations.contentPreparationTemplateId')
             if distrib.certificate_id is not None and not self.haveCertificate(distrib.certificate_id):
                 raise Context.ValueError('Certificate ID %s in ContentHostingConfiguration for provisioning session Id %s not found in certificates map'%(distrib.certificate_id, provisioning_session_id), 'distributionConfigurations.certificateId')
+        # TS 26.510 clause 8.8.3.1: a distribution that names an Edge Resources Configuration is supported by a Media AS realised as EAS instances;
+        # an AS that is not edge-enabled (it does not register as an EAS) cannot be one
+        for distrib in chc.distribution_configurations:
+            if distrib.edge_resources_configuration_id is not None and not self.edgeEnabled():
+                raise Context.ConfigError('This 5GMS AS is not edge-enabled (the section 5gms_as.edge names no EES): it cannot be realised as an EAS instance for the Edge Resources Configuration %s of distribution %s' % (distrib.edge_resources_configuration_id, distrib.distribution_id))
         # Update configuration
         chc_hash = self.__hashOpenAPIObject(chc)
         old_chc_hash = None
