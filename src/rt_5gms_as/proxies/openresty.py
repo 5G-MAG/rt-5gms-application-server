@@ -638,6 +638,8 @@ class OpenRestyServerConfig(object):
             self.port: int = int(self.__context.getConfigVar('5gms_as','http_port'))
         self.locations: Dict[str,OpenRestyLocationConfig] = {}
         self.use_cache: bool = use_cache
+        # whether the server also has the HTTP/3 (QUIC) endpoints that go with its certificate (set by the proxy when the option and the module allow)
+        self.http3: bool = False
         if docroot is None:
             master_hosts = [host for host in hostnames if host not in ['localhost', '127.0.0.1']]
             if len(master_hosts) > 0:
@@ -658,6 +660,15 @@ class OpenRestyServerConfig(object):
                     self.__context.appLog().debug("Copy %s => %s", src, docroot)
                     shutil.copy2(src, docroot)
 
+    def _quic_directives(self, prefix: str) -> str:
+        '''The HTTP/3 endpoints of a server that has a certificate (QUIC needs TLS): the same port number over UDP, advertised with Alt-Svc (RFC 9114 clause 3.1.1)'''
+        if not self.http3 or self.certificate_file is None:
+            return ''
+        return f'''{prefix}  listen {self.port} quic;
+{prefix}  listen [::]:{self.port} quic;
+{prefix}  add_header Alt-Svc 'h3=":{self.port}"; ma=86400' always;
+'''
+
     async def config(self, indent: int = 0) -> str:
         prefix = ' ' * indent
         ssl_flag = ''
@@ -666,7 +677,7 @@ class OpenRestyServerConfig(object):
         ret  = f'''{prefix}server {{
 {prefix}  listen {self.port}{ssl_flag};
 {prefix}  listen [::]:{self.port}{ssl_flag};
-{prefix}  server_name {' '.join(self.hostnames)};
+{self._quic_directives(prefix)}{prefix}  server_name {' '.join(self.hostnames)};
 {prefix}  root {self.docroot};
 
 '''
@@ -986,7 +997,9 @@ class OpenRestyWebProxy(WebProxyInterface):
                         break
         config = ''
         status_maps_by_name: Dict[str, str] = {}
+        http3 = self._http3Enabled()
         for svr in server_configs.values():
+            svr.http3 = http3
             config += await svr.config(2)
             config += '\n'
             for locn in svr.locations.values():
@@ -1072,6 +1085,24 @@ class OpenRestyWebProxy(WebProxyInterface):
                                       (ingest.path_prefix + unquote(published.relative_path)).replace('$', '$$')))
                     ingest.addPushDistribution(str(egest.base_url), rules, 'PUT')
                 server_configs[key].addLocation(ingest)
+        return True
+
+    @classmethod
+    def _nginxBuildOptions(cls) -> Optional[str]:
+        '''The output of nginx -V (the version and the configure arguments of the build), None if there is no nginx'''
+        if cls.__nginx is None:
+            return None
+        return subprocess.run([cls.__nginx, '-V'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, shell=False).stdout.decode('utf-8', 'replace')
+
+    def _http3Enabled(self) -> bool:
+        '''Whether the servers with a certificate get HTTP/3 endpoints: the option http3 is true and the build of the web proxy has the module'''
+        option = self._context.getConfigVar('5gms_as', 'http3', 'false')
+        if str(option).strip().lower() not in ('1', 'true', 'yes', 'on'):
+            return False
+        build = self._nginxBuildOptions()
+        if build is None or '--with-http_v3_module' not in build:
+            self.log.warning('The option http3 is set but the web proxy has no HTTP/3 module (nginx -V lists no --with-http_v3_module): no HTTP/3 endpoints')
+            return False
         return True
 
     @classmethod

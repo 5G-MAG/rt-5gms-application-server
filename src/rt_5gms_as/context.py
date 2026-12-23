@@ -93,6 +93,10 @@ supports_l4s = false
 listen_address = ::
 http_port = 80
 https_port = 443
+# Whether the service locations at reference point M4 that have a certificate also get HTTP/3 (QUIC, UDP) endpoints on https_port, next to the TCP ones
+# (TS 26.512 clause 6.2.1.2: "should"). It needs a web proxy built with the HTTP/3 module (nginx -V lists --with-http_v3_module): without it the option is
+# ignored with a log entry. It is off by default, as the UDP port has to be reachable and the module is not part of every build.
+http3 = false
 m3_listen = localhost
 m3_port = 7777
 
