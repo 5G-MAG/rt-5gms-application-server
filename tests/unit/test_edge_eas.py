@@ -785,6 +785,106 @@ class DistributionWithEdgeResources(unittest.TestCase):
                 self.assertTrue(ctx.haveContentHostingConfiguration('chc-1'))
 
 
+class FakeProxy(object):
+    '''A web proxy that does nothing, and keeps what the AS did to it'''
+    def __init__(self, events):
+        self.events = events
+
+    def name(self):
+        return 'fake'
+
+    async def writeConfiguration(self):
+        return True
+
+    async def startDaemon(self):
+        self.events.append('proxy started')
+        return True
+
+    async def wait(self):
+        await asyncio.Event().wait()
+
+    async def stopDaemon(self):
+        self.events.append('proxy stopped')
+        return True
+
+    async def tidyConfiguration(self):
+        return True
+
+    def rapidStarts(self):
+        return 0
+
+    def daemonRunning(self):
+        return True
+
+
+class Application(unittest.TestCase):
+    '''The application: the AS registers when it serves and deregisters at exit, before its web proxy is stopped'''
+    def run_app(self, with_edge):
+        import socket
+        from unittest import mock
+        from rt_5gms_as import app
+        from rt_5gms_as.context import Context
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        events = []
+        ees = FakeEes()
+        handler = ees.handler
+
+        def recording(request):
+            events.append('EES %s' % request.method)
+            return handler(request)
+        ees.handler = recording
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'as.conf')
+            with open(path, 'w') as fh:
+                fh.write(ConfigurationFile.BASE.format(d=d) + 'm3_listen = 127.0.0.1\nm3_port = %d\n' % port + (ConfigurationFile.EDGE.format(ees=EES) if with_edge else ''))
+            ctx = Context(path)
+            ctx.setAppLog(logging.getLogger('test'))
+            ctx.setWebProxy(FakeProxy(events))
+            original = edge.from_context
+
+            async def scenario():
+                task = asyncio.ensure_future(getattr(app, '__app')(ctx))
+                for _ in range(100):
+                    await asyncio.sleep(0.05)
+                    if not with_edge or ees.registrations:
+                        break
+                # the AS serves: it is exited as a signal would exit it
+                ctx.exitWithReturnCode(0)
+                return await asyncio.wait_for(task, 10)
+            with mock.patch.object(app.edge, 'from_context', lambda context: original(context, transport=ees.transport())):
+                code = asyncio.run(scenario())
+        return code, events, ees
+
+    def test_the_as_registers_while_it_serves_and_deregisters_before_the_proxy_stops_69b0bbeff909(self):
+        code, events, ees = self.run_app(True)
+        self.assertEqual(code, 0)
+        self.assertEqual(events, ['proxy started', 'EES POST', 'EES DELETE', 'proxy stopped'])
+        self.assertEqual(ees.registrations, {})
+
+    def test_an_as_that_is_not_edge_enabled_does_not_talk_to_an_ees_69b0bbeff909(self):
+        code, events, ees = self.run_app(False)
+        self.assertEqual(code, 0)
+        self.assertEqual(events, ['proxy started', 'proxy stopped'])
+
+    def test_a_section_that_is_not_usable_stops_the_start_69b0bbeff909(self):
+        from rt_5gms_as import app
+        from rt_5gms_as.context import Context
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'as.conf')
+            with open(path, 'w') as fh:
+                fh.write(ConfigurationFile.BASE.format(d=d) + '[5gms_as.edge]\nees_url = http://ees.example.net\n')
+            ctx = Context(path)
+            ctx.setAppLog(logging.getLogger('test'))
+            events = []
+            ctx.setWebProxy(FakeProxy(events))
+            with self.assertLogs('test', level='ERROR') as logged:
+                self.assertEqual(asyncio.run(getattr(app, '__app')(ctx)), 1)
+            self.assertIn('TLS', logged.output[0])
+            self.assertEqual(events, [])
+
+
 class Credentials(unittest.TestCase):
     def test_the_as_presents_the_token_that_it_was_given_69b0bbeff909(self):
         # the OpenAPI definition of the API: security is none or oAuth2ClientCredentials (client credentials grant, RFC 6749 clause 4.4)
