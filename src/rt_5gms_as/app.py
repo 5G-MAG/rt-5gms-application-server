@@ -48,6 +48,7 @@ from .utils import async_create_task
 from .exceptions import ProblemException, NoProblemException
 from .openapi_5g.apis.default_api import router as m3_router
 from .oauth import Authorizer
+from . import edge
 from . import m3d
 
 # longest request URI (path and query) that the M3 server processes for an operation whose OpenAPI response table lists 414; a longer one is answered with 414
@@ -171,6 +172,13 @@ async def __app(context):
     # TS 26.512 V19.3.0 clause 4.6.0.1: say whether this AS supports ECN marking for L4S at M4d (the AF reads the equivalent mediaAsSupportsL4s)
     context.appLog().info("L4S (RFC 9330, 9331 and 9332) at reference point M4d: %s", "declared as supported (supports_l4s)" if context.supportsL4s() else "not supported")
 
+    # Reference point EDGE-3: an edge-enabled AS (the section 5gms_as.edge names the EES) registers with the EES as an EAS (TS 26.501 clause 4.5.2)
+    try:
+        eas = edge.from_context(context)
+    except edge.EdgeConfigError as err:
+        context.appLog().error("Edge processing (section 5gms_as.edge): %s", err)
+        return 1
+
     # Reference point M3d: Service Access Information and CMCD reports for the 5GMSd AF, when the section 5gms_as.m3d names its address
     reporter = m3d.from_context(context)
     if reporter is not None:
@@ -285,6 +293,11 @@ async def __app(context):
     m3_config = hypercorn.Config.from_mapping(include_server_header=False, h11_max_incomplete_size=4 * 1024 * 1024, bind=context.getConfigVar('5gms_as','m3_listen')+':'+context.getConfigVar('5gms_as','m3_port'), loglevel='DEBUG', accesslog='-', errorlog='-')
     m3_serve_task = async_create_task(hypercorn.asyncio.serve(m3_app, m3_config), name='M3-server')
 
+    # The AS serves M3 and M4 now: it can be discovered as an EAS (TS 26.501 clause 8.1 step 20)
+    if eas is not None:
+        await eas.start()
+        context.appLog().info("Registering as an Edge Application Server with the EES at %s (reference point EDGE-3)", context.getConfigVar('5gms_as.edge', 'ees_url'))
+
     # Main application loop
     while not app_exit.done():
         # Wait for one of the background tasks to exit
@@ -313,7 +326,11 @@ async def __app(context):
             app_exit.set_result(1)
 
 
-    # We are exiting, tidy up other tasks
+    # We are exiting: the EES is told first that this EAS is gone (TS 23.558 clause 8.4.3.2.4), then the web proxy is stopped
+    if eas is not None:
+        await eas.stop()
+
+    # tidy up other tasks
     if not wait_task.done():
         wait_task.cancel()
         try:
