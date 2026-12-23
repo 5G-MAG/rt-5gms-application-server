@@ -448,14 +448,17 @@ class OpenRestyPushLocationConfig(OpenRestyLocationConfig):
     The objects are the files below the store directory of the distribution configuration. The access rules (URL signature, geofence, CORS)
     and the caching directives of the distribution configuration apply as for a location that pulls from an origin.
     '''
-    def __init__(self, context: Context, path_prefix: str, provisioning_session: str, store_dir: str, token: Optional[str] = None, cmcd: bool = True):
+    def __init__(self, context: Context, path_prefix: str, provisioning_session: str, store_dir: str, token: Optional[str] = None, cmcd: bool = True,
+                 meta_dir: Optional[str] = None):
         super().__init__(context, path_prefix, '', provisioning_session, token=token)
         self.store_dir: str = store_dir
+        # the folder with the lifetime that the source of an object gave it, which takes precedence if it is shorter than the caching directives
+        self.meta_dir: Optional[str] = meta_dir
         # CMCD is what the Media Player of an M4d client sends: the location of the egest at M2u or M10u has none of it
         self.cmcd: bool = cmcd
 
     def __eq__(self, other: "OpenRestyLocationConfig") -> bool:
-        return type(other) is type(self) and self.store_dir == other.store_dir and self.cmcd == other.cmcd and super().__eq__(other)
+        return type(other) is type(self) and self.store_dir == other.store_dir and self.cmcd == other.cmcd and self.meta_dir == other.meta_dir and super().__eq__(other)
 
     def __lua_rules(self) -> str:
         '''The caching rules of the location as a Lua long string, for the first of them whose urlPatternFilter matches'''
@@ -487,6 +490,7 @@ class OpenRestyPushLocationConfig(OpenRestyLocationConfig):
 {prefix}  }}
 '''
         ret += self._access_phase(prefix)
+        meta_arguments = f', "{self.meta_dir}", "{self.path_prefix}"' if self.meta_dir is not None else ''
         cmcd_handler = f'''{prefix}    -- Execute CMCD handler per request
 {prefix}    if uri:find("%.m4s$") or uri:find("%.mp4$") or uri:find("%.m4v$") or uri:find("%.m4a$") or uri:find("%.mpd$") then
 {prefix}      if cmcd_response and cmcd_response.reportToDashboard then
@@ -510,7 +514,7 @@ class OpenRestyPushLocationConfig(OpenRestyLocationConfig):
 {prefix}    end
 {cmcd_handler}{prefix}  }}
 {prefix}  header_filter_by_lua_block {{
-{prefix}    pushingest.response(pushingest.cfg("{self.session_token}:{self.path_prefix}:rules", {self.__lua_rules()}))
+{prefix}    pushingest.response(pushingest.cfg("{self.session_token}:{self.path_prefix}:rules", {self.__lua_rules()}){meta_arguments})
 '''
         if len(self.cors_aliases) > 0:
             ret += f'''{prefix}    local cfg = m4daccess.cfg("{self.session_token}:{self.path_prefix}", {self._access_json()})
@@ -554,8 +558,12 @@ class OpenRestyPushIngestConfig(object):
         # the directory of the objects of each distribution configuration with its path rewrite rules (in the form for the whole request path)
         self.distributions: List[Dict[str, Any]] = []
 
-    def addDistribution(self, directory: str, rules: List[Tuple[str, str]]) -> None:
-        self.distributions.append({'dir': directory, 'rules': [[a, b] for (a, b) in rules]})
+    def addDistribution(self, directory: str, rules: List[Tuple[str, str]], meta: Optional[str] = None) -> None:
+        '''The objects are stored in the folder directory; with a folder meta the lifetime that the source of an object gave it is kept there (see pushingest.lua)'''
+        entry: Dict[str, Any] = {'dir': directory, 'rules': [[a, b] for (a, b) in rules]}
+        if meta is not None:
+            entry['meta'] = meta
+        self.distributions.append(entry)
 
     def addPushDistribution(self, url: str, rules: List[Tuple[str, str]]) -> None:
         '''A distribution configuration of mode PUSH: every object is sent on to the downstream AS at this baseURL (TS 26.510 table 8.8.3.1-1)'''
@@ -985,10 +993,12 @@ class OpenRestyWebProxy(WebProxyInterface):
             contributions = Context.publishingContributions(cpc)
             store = os.path.join(ctx.publishingDir(), name)
             objects = os.path.join(store, 'objects')
+            meta = os.path.join(store, 'meta')
             if egest.mode == 'PULL':
                 # the objects that the contributions put in the store are served by pull at the egest baseURL
                 self._makeIngestDirectory(ctx.publishingDir(), worker, name, 'objects')
-                locn = OpenRestyPushLocationConfig(ctx, unquote(egest_url.path or '/'), resource_id, objects, token=token, cmcd=False)
+                self._makeIngestDirectory(ctx.publishingDir(), worker, name, 'meta')
+                locn = OpenRestyPushLocationConfig(ctx, unquote(egest_url.path or '/'), resource_id, objects, token=token, cmcd=False, meta_dir=meta)
                 for cc in egest.caching_configurations or []:
                     if not locn.addCachingRule(cc.url_pattern_filter, cc.caching_directives.no_cache, cc.caching_directives.max_age, cc.caching_directives.status_code_filters):
                         return False
@@ -1007,7 +1017,7 @@ class OpenRestyWebProxy(WebProxyInterface):
                     server_configs[key].hostnames.update(hostnames)
                 ingest = OpenRestyPushIngestConfig(ctx, unquote(base.path or '/'), resource_id, store, CONTRIBUTION_PROTOCOL, token=token)
                 if egest.mode == 'PULL':
-                    ingest.addDistribution(objects, [])
+                    ingest.addDistribution(objects, [], meta)
                 else:
                     ingest.addPushDistribution(str(egest.base_url), [])
                 server_configs[key].addLocation(ingest)
@@ -1181,6 +1191,11 @@ class OpenRestyWebProxy(WebProxyInterface):
                         raise WebProxyRegexTimeout('The regular expression took longer than %s s on one media resource' % timeout)
                     if found:
                         os.remove(os.path.join(dirpath, filename))
+                        # and the lifetime that the source of the object gave it
+                        try:
+                            os.remove(os.path.join(self._context.publishingDir(), encode_resource_id(resourceId), 'meta', relative))
+                        except OSError:
+                            pass
                         count += 1
             # what the web proxy cached of the content that it pulled from a downstream AS
             count += await self.purgeUsingRegex(('publishing', resourceId), pattern)

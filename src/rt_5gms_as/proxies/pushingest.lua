@@ -216,6 +216,62 @@ local function failure(code)
     return 500
 end
 
+-- The lifetime in seconds that the source of an object gives it with its request: the Cache-Control directives no-store and no-cache (none), max-age
+-- or else Expires (RFC 9111 clause 5.3: a value that is not a date is already expired). nil if the source gives none.
+function pushingest.lifetime(cache_control, expires, now)
+    if cache_control then
+        local lower = cache_control:lower()
+        if lower:find("%f[%w]no%-store") or lower:find("%f[%w]no%-cache") then
+            return 0
+        end
+        local age = lower:match("%f[%w]max%-age%s*=%s*\"?(%d+)")
+        if age then
+            return tonumber(age)
+        end
+    end
+    if expires then
+        local when = ngx.parse_http_time(expires)
+        if not when then
+            return 0
+        end
+        return math.max(when - now, 0)
+    end
+    return nil
+end
+
+-- Keep the lifetime that the source gave an object (the time at which it ends) in a file below the folder meta, with the path of the object; without a
+-- lifetime an older file of the object goes. A failure to write it does not fail the ingest of the object.
+local function record_lifetime(meta, segs, lifetime)
+    local path = meta .. "/" .. table.concat(segs, "/")
+    if lifetime == nil then
+        os.remove(path)
+        return
+    end
+    if not make_dirs(meta, segs, #segs - 1) then
+        return
+    end
+    local fh = io.open(path, "wb")
+    if fh then
+        fh:write(tostring(ngx.time() + lifetime))
+        fh:close()
+    end
+end
+
+-- The seconds that are left of the lifetime that the source gave the object at the path rel (below the folder meta), nil if it gave none
+local function contributed_lifetime(meta, rel)
+    local fh = io.open(meta .. "/" .. rel, "rb")
+    if not fh then
+        return nil
+    end
+    local text = fh:read("*a")
+    fh:close()
+    local expiry = tonumber(text)
+    if not expiry then
+        return nil
+    end
+    return math.max(expiry - ngx.time(), 0)
+end
+
 -- Interface 1: the templates of a manifest that was posted are kept, so that a segment of a track can be told from its initialization fragment
 local function templates_key(cfg)
     return "pushtpl|" .. cfg.id
@@ -410,6 +466,9 @@ function pushingest.handle(cfg)
                 status = failure(code)
                 break
             end
+            if d.meta then
+                record_lifetime(d.meta, msegs, pushingest.lifetime(ngx.var.http_cache_control, ngx.var.http_expires, ngx.time()))
+            end
         else
             push_downstream_later(cfg, src, d.url, msegs)
         end
@@ -423,34 +482,50 @@ function pushingest.handle(cfg)
     return reply(status)
 end
 
--- The header fields of a response for a pushed object at M4d: its MIME type by the file extension (table 6 of the DASH-IF text) and the caching
--- directives of the first caching configuration whose urlPatternFilter matches (TS 26.512 V19.3.0 clause 7.6.4.2). The time-to-live of an object
--- counts from the time it was ingested, which is the modification time of its file.
-function pushingest.response(rules)
+-- The header fields of a response for a pushed object at M4d or at the egest baseURL: its MIME type by the file extension (table 6 of the DASH-IF text)
+-- and the caching directives of the first caching configuration whose urlPatternFilter matches (TS 26.512 V19.3.0 clause 7.6.4.2, TS 26.510 V19.2.0 table
+-- 8.9.3.1-1). The time-to-live of an object counts from the time it was ingested, which is the modification time of its file. With the folder meta (and
+-- prefix, the path of the egest baseURL) a lifetime that the source of the object gave it, if it is shorter, takes precedence over the caching directives
+-- (an object without a matching rule gets that lifetime as its directive).
+function pushingest.response(rules, meta, prefix)
     local ext = ngx.var.uri:match("%.([^./]+)$")
     if ext and content_types[ext:lower()] and ngx.status < 300 then
         ngx.header["Content-Type"] = content_types[ext:lower()]
     end
     local uri = ngx.var.uri
+    local matched
     for _, rule in ipairs(rules) do
         if ngx.re.find(uri, rule.pattern, "jo") then
-            if rule.codes and not rule.codes[tostring(ngx.status)] then
-                return
+            if not rule.codes or rule.codes[tostring(ngx.status)] then
+                matched = rule
             end
-            if rule.noCache then
-                ngx.header["Cache-Control"] = "no-cache, no-store, max-age=0"
-            elseif rule.maxAge then
-                local age = 0
-                local modified = ngx.parse_http_time(ngx.header["Last-Modified"] or "")
-                if modified then
-                    age = ngx.time() - modified
-                end
-                if age < 0 then age = 0 end
-                if age > rule.maxAge then age = rule.maxAge end
-                ngx.header["Cache-Control"] = "max-age=" .. (rule.maxAge - age)
-            end
-            return
+            break
         end
+    end
+    local ttl
+    if matched then
+        if matched.noCache then
+            ngx.header["Cache-Control"] = "no-cache, no-store, max-age=0"
+            return
+        elseif matched.maxAge then
+            local age = 0
+            local modified = ngx.parse_http_time(ngx.header["Last-Modified"] or "")
+            if modified then
+                age = ngx.time() - modified
+            end
+            if age < 0 then age = 0 end
+            if age > matched.maxAge then age = matched.maxAge end
+            ttl = matched.maxAge - age
+        end
+    end
+    if meta and ngx.status < 300 then
+        local contributed = contributed_lifetime(meta, uri:sub(#prefix + 1))
+        if contributed ~= nil and (ttl == nil or contributed < ttl) then
+            ttl = contributed
+        end
+    end
+    if ttl ~= nil then
+        ngx.header["Cache-Control"] = "max-age=" .. ttl
     end
 end
 

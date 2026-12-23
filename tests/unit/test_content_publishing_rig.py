@@ -26,6 +26,26 @@ class ContributionAndEgestByPull(unittest.TestCase):
             status, headers, body = proxy.get(M2U, '/m2u/ps1/asset/seg1.m4s')
             self.assertEqual((status, body), (200, b'one'))
 
+    def egest(self, *caching):
+        return dict(cpc_dict()['egestConfiguration'], cachingConfigurations=list(caching))
+
+    def test_the_caching_directives_are_signalled_at_the_egest_base_url_4ed661647e1b_e383c0d69420(self):
+        # table 8.9.3.1-1: noCache marks the media resources as not to be cached, maxAge is the time-to-live signalled, counted from the contribution
+        proxy = self.start(egestConfiguration=self.egest({'urlPatternFilter': r'\.mpd$', 'cachingDirectives': {'noCache': True}},
+                                                         {'urlPatternFilter': r'\.m4s$', 'cachingDirectives': {'maxAge': 60}}))
+        for name in ('live.mpd', 'seg1.m4s', 'other.bin'):
+            self.assertEqual(proxy.send('PUT', M4U, '/m4u/ps1/' + name, b'x')[0], 200)
+        self.assertEqual(proxy.get(M2U, '/m2u/ps1/live.mpd')[1].get('cache-control'), 'no-cache, no-store, max-age=0')
+        self.assertIn(proxy.get(M2U, '/m2u/ps1/seg1.m4s')[1].get('cache-control'), ['max-age=%d' % age for age in range(55, 61)])
+        self.assertNotIn('max-age', proxy.get(M2U, '/m2u/ps1/other.bin')[1].get('cache-control', ''))
+
+    def test_a_shorter_lifetime_that_the_streamer_gave_the_object_takes_precedence_04a1a5e458f6(self):
+        proxy = self.start(egestConfiguration=self.egest({'urlPatternFilter': r'\.m4s$', 'cachingDirectives': {'maxAge': 60}}))
+        self.assertEqual(proxy.send('PUT', M4U, '/m4u/ps1/short.m4s', b'x', headers={'Cache-Control': 'max-age=5'})[0], 200)
+        self.assertEqual(proxy.send('PUT', M4U, '/m4u/ps1/long.m4s', b'x', headers={'Cache-Control': 'max-age=600'})[0], 200)
+        self.assertIn(proxy.get(M2U, '/m2u/ps1/short.m4s')[1].get('cache-control'), ['max-age=%d' % age for age in range(0, 6)])
+        self.assertIn(proxy.get(M2U, '/m2u/ps1/long.m4s')[1].get('cache-control'), ['max-age=%d' % age for age in range(55, 61)])
+
 
 if __name__ == '__main__':
     unittest.main()

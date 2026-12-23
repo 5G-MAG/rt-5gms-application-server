@@ -306,8 +306,7 @@ class Refusals(Fixture):
                 self.assertFalse(self.ctx.wasContentPublishingConfigurationDestroyed(name))
 
 
-class Realisation(Fixture):
-    '''What the AS gives the web proxy to realise: the servers and locations of the active configurations'''
+class RealisationBase(Fixture):
     def realise(self):
         proxy = bare_proxy(OpenRestyWebProxy, self.ctx)
         servers = {}
@@ -318,18 +317,22 @@ class Realisation(Fixture):
         start = text.index('pushingest.cfg("', text.index(location)) 
         return json.loads(text[text.index('[==[', start) + 4:text.index(']==]', start)])
 
+
+class Realisation(RealisationBase):
+    '''What the AS gives the web proxy to realise: the servers and locations of the active configurations'''
     def test_the_contribution_is_received_at_its_base_url_by_interface_1_afb0dacc60d8_and_published_at_the_egest_base_url_f3c6e608aea3(self):
         # clause 8.5: "In the absence of content preparation, the 5GMSu AS shall publish media resources by replacing the prefix ContributionConfiguration.baseURL
         # of its URL at M4u with that of the corresponding EgestConfiguration.baseURL."
         self.assertEqual(self.create('p1'), 201)
         servers, text = self.realise()
         objects = os.path.join(self.ctx.publishingDir(), 'p1', 'objects')
+        meta = os.path.join(self.ctx.publishingDir(), 'p1', 'meta')
         self.assertIn('server_name up.example.net;', text)
         self.assertIn('server_name as.example.net;', text)
         ingest = self.ingest_json(text, 'location "/m4u/ps1/"')
         # the objects below the contribution baseURL go to the store without a path rewrite rule, which the egest location serves below its baseURL
         self.assertEqual(ingest['prefix'], '/m4u/ps1/')
-        self.assertEqual(ingest['distributions'], [{'dir': objects, 'rules': []}])
+        self.assertEqual(ingest['distributions'], [{'dir': objects, 'rules': [], 'meta': meta}])
         self.assertEqual((ingest['check_init'], ingest['check_types'], ingest['delete']), (True, False, False))
         self.assertIn('location /m2u/ps1/ {\n    alias %s/;' % objects, text.replace('\n  ', '\n'))
 
@@ -369,8 +372,9 @@ class Realisation(Fixture):
         self.assertEqual(self.create('p1', contributionConfigurations=cpc_dict()['contributionConfigurations'] + [second]), 201)
         text = self.realise()[1]
         objects = os.path.join(self.ctx.publishingDir(), 'p1', 'objects')
-        self.assertEqual(self.ingest_json(text, 'location "/other/"')['distributions'], [{'dir': objects, 'rules': []}])
-        self.assertEqual(self.ingest_json(text, 'location "/m4u/ps1/"')['distributions'], [{'dir': objects, 'rules': []}])
+        meta = os.path.join(self.ctx.publishingDir(), 'p1', 'meta')
+        self.assertEqual(self.ingest_json(text, 'location "/other/"')['distributions'], [{'dir': objects, 'rules': [], 'meta': meta}])
+        self.assertEqual(self.ingest_json(text, 'location "/m4u/ps1/"')['distributions'], [{'dir': objects, 'rules': [], 'meta': meta}])
 
     def test_the_token_of_a_publishing_configuration_is_not_that_of_a_hosting_configuration(self):
         # an identifier of a Content Hosting Configuration is written percent-encoded, so that it has no colon
@@ -379,6 +383,54 @@ class Realisation(Fixture):
         self.assertEqual(publishing_token('p1'), 'cpc:p1')
         self.assertNotEqual(publishing_token('x'), encode_resource_id('cpc:x'))
         self.assertNotIn(':', encode_resource_id('cpc:x'))
+
+
+CACHING = [{'urlPatternFilter': r'^.*\.m4s$', 'cachingDirectives': {'maxAge': 60, 'statusCodeFilters': [200]}},
+           {'urlPatternFilter': r'\.mpd$', 'cachingDirectives': {'noCache': True}},
+           {'urlPatternFilter': 'init', 'cachingDirectives': {'maxAge': 3600}}]
+
+
+class Caching(RealisationBase):
+    '''The caching directives of the egest configuration (TS 26.510 V19.2.0 table 8.9.3.1-1, cachingConfigurations) apply at the egest baseURL'''
+    def rules(self, text):
+        start = text.index('pushingest.cfg("cpc:p1:/m2u/ps1/:rules", [==[') + len('pushingest.cfg("cpc:p1:/m2u/ps1/:rules", [==[')
+        return json.loads(text[start:text.index(']==]', start)])
+
+    def test_the_url_pattern_filters_are_regular_expressions_that_the_proxy_matches_in_order_e3aec8beb012(self):
+        # table 8.9.3.1-1: "The format of the pattern shall be a regular expression", and the first one that applies to a resource is the one
+        self.assertEqual(self.create('p1', egestConfiguration=dict(cpc_dict()['egestConfiguration'], cachingConfigurations=CACHING)), 201)
+        rules = self.rules(self.realise()[1])
+        self.assertEqual([rule['pattern'] for rule in rules], ['^/m2u/ps1' + r'.*\.m4s$', r'\.mpd$', 'init'])
+
+    def test_a_pattern_that_is_not_a_regular_expression_is_400_e3aec8beb012(self):
+        for number, pattern in enumerate(('(', 'a"b', 'a\\')):
+            with self.subTest(pattern):
+                caching = [{'urlPatternFilter': pattern, 'cachingDirectives': {'maxAge': 1}}]
+                self.assertEqual(self.create('q%d' % number, egestConfiguration=dict(cpc_dict()['egestConfiguration'], cachingConfigurations=caching)), 400)
+
+    def test_the_directives_are_given_to_the_proxy_with_the_status_codes_they_apply_to_04a1a5e458f6(self):
+        self.assertEqual(self.create('p1', egestConfiguration=dict(cpc_dict()['egestConfiguration'], cachingConfigurations=CACHING)), 201)
+        rules = self.rules(self.realise()[1])
+        self.assertEqual(rules[0], {'pattern': rules[0]['pattern'], 'noCache': False, 'maxAge': 60, 'codes': {'200': True}})
+        self.assertEqual(rules[1], {'pattern': r'\.mpd$', 'noCache': True})
+        self.assertEqual(rules[2], {'pattern': 'init', 'noCache': False, 'maxAge': 3600})
+
+    def test_the_lifetime_that_the_streamer_gave_an_object_is_kept_and_read_with_the_directives_04a1a5e458f6(self):
+        # "Any caching directives set by the Media Streamer on content contributed at a reference point M4 service location which define a shorter
+        # lifetime for the content shall take precedence over these parameters": the endpoint of the contribution keeps what the request had in the folder
+        # meta and the egest location reads it from there (pushingest.lua)
+        self.assertEqual(self.create('p1', egestConfiguration=dict(cpc_dict()['egestConfiguration'], cachingConfigurations=CACHING)), 201)
+        text = self.realise()[1]
+        meta = os.path.join(self.ctx.publishingDir(), 'p1', 'meta')
+        self.assertIn('"%s", "/m2u/ps1/")' % meta, text)
+        self.assertEqual(self.ingest_json(text, 'location "/m4u/ps1/"')['distributions'][0]['meta'], meta)
+
+    def test_the_no_cache_flag_and_the_max_age_are_those_of_the_rule_4ed661647e1b_e383c0d69420(self):
+        # noCache true: marked as not to be cached when served at M2u; maxAge: the time-to-live signalled, counted from the contribution (pushingest.response)
+        self.assertEqual(self.create('p1', egestConfiguration=dict(cpc_dict()['egestConfiguration'], cachingConfigurations=CACHING)), 201)
+        rules = self.rules(self.realise()[1])
+        self.assertTrue(rules[1]['noCache'])
+        self.assertEqual((rules[0]['noCache'], rules[0]['maxAge']), (False, 60))
 
 
 if __name__ == '__main__':
