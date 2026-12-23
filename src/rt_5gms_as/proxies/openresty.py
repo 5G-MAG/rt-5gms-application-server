@@ -580,14 +580,17 @@ class OpenRestyPushIngestConfig(object):
             entry['meta'] = meta
         self.distributions.append(entry)
 
-    def addPushDistribution(self, url: str, rules: List[Tuple[str, str]], method: Optional[str] = None) -> None:
+    def addPushDistribution(self, url: str, rules: List[Tuple[str, str]], method: Optional[str] = None, certificate: Optional[str] = None) -> None:
         '''A distribution configuration of mode PUSH: every object is sent on to the downstream AS at this baseURL (TS 26.510 table 8.8.3.1-1)
 
-        The method of the request is POST unless a method is given (the content egest of an uplink publishing configuration uses PUT).
+        The method of the request is POST unless a method is given (the content egest of an uplink publishing configuration uses PUT). The file of a certificate
+        with its private key is the client certificate that the TLS handshake with the downstream AS presents (a baseURL that uses https).
         '''
         entry: Dict[str, Any] = {'url': url if url.endswith('/') else url + '/', 'rules': [[a, b] for (a, b) in rules]}
         if method is not None:
             entry['method'] = method
+        if certificate is not None:
+            entry['cert'] = certificate
         self.distributions.append(entry)
 
     def status_maps(self) -> Dict[str, str]:
@@ -909,7 +912,9 @@ class OpenRestyWebProxy(WebProxyInterface):
                     for rr in dc.path_rewrite_rules or []:
                         if not push_rules.addRewriteRule(rr.request_path_pattern, rr.mapped_path):
                             return False
-                    ingest.addPushDistribution(str(dc.base_url), push_rules.rewrite_rules)
+                    # table 8.8.3.1-1 certificateId: presented as a client certificate to the downstream AS (only a TLS connection has a handshake)
+                    push_certificate = self._context.getCertificateFilename(dc.certificate_id) if dc.certificate_id is not None and str(dc.base_url).startswith('https:') else None
+                    ingest.addPushDistribution(str(dc.base_url), push_rules.rewrite_rules, None, push_certificate)
                     continue
                 certificate_filename = None
                 if dc.certificate_id is not None:

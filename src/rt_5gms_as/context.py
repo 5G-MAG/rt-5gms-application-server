@@ -679,9 +679,8 @@ class Context(object):
         if base.query or base.fragment or not base.hostname or self.__HOSTNAME.match(base.hostname) is None or self.__PUSH_PATH.match(path) is None \
                 or any(seg in ('.', '..') for seg in path.split('/')):
             raise Context.ValueError('The baseURL of a distribution of mode PUSH has to be the ingest baseURL of the downstream AS: an http or https URL with a plain host name and path and no query', 'distributionConfigurations.baseURL')
-        if base.scheme != 'http':
-            # the client certificate of certificateId and the validation of the downstream AS are not defined for https
-            raise Context.ConfigError('This 5GMS AS can only push to a downstream AS by http')
+        if base.scheme not in ('http', 'https'):
+            raise Context.ValueError('The baseURL of a distribution of mode PUSH has to be an http or https URL', 'distributionConfigurations.baseURL')
 
     @classmethod
     def isPushIngest(cls, chc) -> bool:

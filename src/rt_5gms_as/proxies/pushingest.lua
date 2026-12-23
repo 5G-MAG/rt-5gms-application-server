@@ -323,7 +323,8 @@ end
 -- Push distribution (TS 26.510 table 8.8.3.1-1, distribution mode PUSH; TS 26.512 clauses 4.10A and 8.3): this AS is the ingest source of the
 -- downstream AS. The object is sent with one HTTP POST (PUT for the egest of a Content Publishing Configuration, TS 26.512 clauses 5.1 and 8.6) to the
 -- distribution baseURL and the mapped path (DASH-IF clauses 5.1, 5.2 and 6.2: User-Agent, one object in each request, the MIME type of table 6). It is
--- sent after the response to the source, from a copy (a hard link) of the body.
+-- sent after the response to the source, from a copy (a hard link) of the body. For a baseURL that uses https the certificate of the distribution (with its
+-- private key, in one file) is presented to the downstream AS as the client certificate.
 local function push_downstream(premature, job)
     if premature then return end
     local fh = io.open(job.file, "rb")
@@ -336,11 +337,41 @@ local function push_downstream(premature, job)
     local httpc = require("resty.http").new()
     -- clause 5.3: a timeout in the order of a segment duration (1 to 6 seconds) for establishing the connection
     httpc:set_timeouts(6000, 60000, 60000)
-    local res, err = httpc:request_uri(job.url, {
+    local params = {
         method = job.method,
         body = function() return fh:read(65536) end,
         headers = {["Content-Length"] = tostring(size), ["Content-Type"] = job.ctype, ["User-Agent"] = "rt-5gms-as", ["DASH-IF-Ingest"] = "1.1"},
-    })
+    }
+    if job.url:sub(1, 8) == "https://" then
+        -- implementation choice, text silent: no text names a trust anchor for the downstream AS at M10, so its certificate is not
+        -- verified (as for the origin of a pull)
+        params.ssl_verify = false
+        if job.cert then
+            -- TS 26.510 V19.2.0 table 8.8.3.1-1, certificateId: presented as a client certificate to the downstream Media AS (the file holds the certificate and
+            -- its private key)
+            local ssl = require("ngx.ssl")
+            local pem
+            local cf = io.open(job.cert, "rb")
+            if cf then
+                pem = cf:read("*a")
+                cf:close()
+            end
+            local chain, key
+            if pem then
+                chain = ssl.parse_pem_cert(pem)
+                key = ssl.parse_pem_priv_key(pem)
+            end
+            if not chain or not key then
+                ngx.log(ngx.ERR, "push distribution: ", job.url, " not sent: the certificate ", job.cert, " cannot be used as a client certificate")
+                fh:close()
+                os.remove(job.file)
+                return
+            end
+            params.ssl_client_cert = chain
+            params.ssl_client_priv_key = key
+        end
+    end
+    local res, err = httpc:request_uri(job.url, params)
     fh:close()
     os.remove(job.file)
     if not res then
@@ -350,7 +381,7 @@ local function push_downstream(premature, job)
     end
 end
 
-local function push_downstream_later(cfg, src, base, msegs, method)
+local function push_downstream_later(cfg, src, base, msegs, method, cert)
     local copy = cfg.tmp .. "/p" .. unique()
     if C.link(src, copy) ~= 0 then
         ngx.log(ngx.ERR, "push distribution: no copy of the object (errno ", ffi.errno(), ")")
@@ -361,7 +392,7 @@ local function push_downstream_later(cfg, src, base, msegs, method)
     local url = base .. table.concat(escaped, "/")
     local ext = url:match("%.([^./?]+)$")
     local ctype = (ext and content_types[ext:lower()]) or ngx.var.content_type or "application/octet-stream"
-    local ok, err = ngx.timer.at(0, push_downstream, {url = url, file = copy, ctype = ctype, method = method or "POST"})
+    local ok, err = ngx.timer.at(0, push_downstream, {url = url, file = copy, ctype = ctype, method = method or "POST", cert = cert})
     if not ok then
         os.remove(copy)
         ngx.log(ngx.ERR, "push distribution: cannot start the transfer: ", err)
@@ -471,7 +502,7 @@ function pushingest.handle(cfg)
                 record_lifetime(d.meta, msegs, pushingest.lifetime(ngx.var.http_cache_control, ngx.var.http_expires, ngx.time()))
             end
         else
-            push_downstream_later(cfg, src, d.url, msegs, d.method)
+            push_downstream_later(cfg, src, d.url, msegs, d.method, d.cert)
         end
     end
     if status == 200 and rel:match("%.mpd$") and #segs >= 1 and cfg.check_init then

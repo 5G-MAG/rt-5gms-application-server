@@ -392,8 +392,10 @@ class PushIngestConfiguration(unittest.TestCase):
             add(push, domainNameAlias='alias.example.net')
         with self.assertRaises(Context.ValueError):
             add(push, baseURL='http://down.example.net/in/?a=b')
-        with self.assertRaises(Context.ConfigError):
-            add(push, baseURL='https://down.example.net/in/')
+        with self.assertRaises(Context.ValueError):
+            add(push, baseURL='ftp://down.example.net/in/')
+        # the AS is the TLS client of the downstream AS (its certificate is presented as a client certificate, test_push_distribution_certificate.py)
+        add(push, baseURL='https://down.example.net/in/')
 
     @unittest.skipUnless(HAVE_NGINX, 'no openresty binary')
     def test_an_as_that_runs_as_root_gives_the_ingest_directories_to_the_user_of_the_nginx_workers(self):
