@@ -9,6 +9,7 @@ import os
 import re
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 import httpx
 
@@ -58,6 +59,9 @@ class FakeEes(object):
         self.post_answers = []          # statuses to answer to the next POST requests (then 201)
         self.exp_time = None            # expTime that the EES gives in the answer to a registration
         self.token = None               # when set, the bearer token that the EES requires
+        self.update_answers = []        # statuses to answer to the next PUT or PATCH requests ('ok' to take it, 'down' for no answer), then take it
+        self.update_with_body = False   # the answer to an update that is taken: 200 with the resource, or 204
+        self.exp_time_on_update = None  # expTime that the EES gives in a 200 answer to an update
         self.counter = 0
 
     def handler(self, request):
@@ -72,12 +76,43 @@ class FakeEes(object):
         if match is None:
             return httpx.Response(404, json={'title': 'Not Found', 'status': 404})
         registration = self.registrations.get(match.group(1))
+        if registration is None:
+            return httpx.Response(404, json={'title': 'Not Found', 'status': 404})
         if request.method == 'DELETE':
-            if registration is None:
-                return httpx.Response(404, json={'title': 'Not Found', 'status': 404})
             del self.registrations[match.group(1)]
             return httpx.Response(204)
+        if request.method in ('PUT', 'PATCH') and self.update_answers:
+            status = self.update_answers.pop(0)
+            if status == 'down':
+                raise httpx.ConnectError('connection refused')
+            if status != 'ok':
+                return httpx.Response(status, json={'title': 'Error', 'status': status}, headers={'Content-Type': 'application/problem+json'})
+        if request.method == 'PUT':
+            problem = self.check_registration(request)
+            if problem is not None or json.loads(request.content)['easProf']['easId'] != registration['easProf']['easId']:
+                return httpx.Response(400, json={'title': 'Bad Request', 'status': 400, 'detail': problem or 'easId is replaced'},
+                                      headers={'Content-Type': 'application/problem+json'})
+            body = json.loads(request.content)
+            self.registrations[match.group(1)] = body
+            return self.updated(body)
+        if request.method == 'PATCH':
+            # TS 29.558 table 8.1.2.3.3.4-2 and the OpenAPI definition: application/merge-patch+json of EASRegistrationPatch
+            if request.headers.get('content-type', '').split(';')[0] != 'application/merge-patch+json':
+                return httpx.Response(415, json={'title': 'Unsupported Media Type', 'status': 415})
+            patch = json.loads(request.content)
+            if not patch or set(patch) - {'easProf', 'expTime'}:
+                return httpx.Response(400, json={'title': 'Bad Request', 'status': 400})
+            registration.update(patch)
+            return self.updated(registration)
         return httpx.Response(405)
+
+    def updated(self, body):
+        """The answer to a successful update: 200 with the resource (and the expiration time that the EES chooses) or 204, as the test says"""
+        if self.update_with_body:
+            if self.exp_time_on_update is not None:
+                body['expTime'] = self.exp_time_on_update
+            return httpx.Response(200, json=body)
+        return httpx.Response(204)
 
     def create(self, request):
         if self.post_answers:
@@ -140,6 +175,11 @@ def registrar(ees, options=None, clock=None):
 
 def run(coro):
     return asyncio.run(coro)
+
+
+def stamp(seconds):
+    '''A DateTime of the API (RFC 3339, UTC)'''
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 class Registration(unittest.TestCase):
@@ -304,6 +344,252 @@ class Registration(unittest.TestCase):
         reg = edge.from_context(FakeContext(), clock=Clock(), transport=httpx.MockTransport(handler))
         run(reg.step())
         self.assertEqual(reg.registration_uri, API + '/registrations/r1')
+
+
+class Renewal(unittest.TestCase):
+    '''TS 29.558 clause 5.2.2.2.2: "If an expiration time was provided for the resource as part of the created resource representation in step 2b
+    above, then to maintain the registration at the EES, the service consumer shall send a registration update request (as defined in clause
+    5.2.2.3) to update the registration prior to the expiration time."'''
+    def setUp(self):
+        self.clock = Clock()
+        self.ees = FakeEes()
+        self.ees.exp_time = stamp(self.clock.now + 600)
+        self.ctx = FakeContext()
+        self.reg = edge.from_context(self.ctx, clock=self.clock, transport=self.ees.transport())
+        run(self.reg.step())
+        self.assertTrue(self.reg.registered)
+        self.start = self.clock.now
+
+    def step(self, seconds=0):
+        self.clock.now += seconds
+        run(self.reg.step())
+
+    def updates(self):
+        return self.ees.calls('PUT') + self.ees.calls('PATCH')
+
+    def test_the_registration_is_renewed_before_it_expires_69b0bbeff909(self):
+        # the registration expires 600 s after it was made: the AS asks for a new expiration time half-way
+        self.step(299)
+        self.assertEqual(self.updates(), [])
+        self.step(2)
+        patches = self.ees.calls('PATCH')
+        self.assertEqual([str(r.url) for r in patches], [API + '/registrations/reg-1'])
+        # TS 29.558 clause 5.2.2.3.2 and table 8.1.5.2.6-1: the EASRegistrationPatch with the expiration time, which the AS proposes
+        self.assertEqual(patches[0].headers['content-type'], 'application/merge-patch+json')
+        self.assertEqual(json.loads(patches[0].content), {'expTime': stamp(self.start + 301 + 600)})
+        self.assertTrue(self.reg.registered)
+
+    def test_the_registration_is_renewed_again_and_again_69b0bbeff909(self):
+        for _ in range(5):
+            self.step(301)
+        self.assertEqual(len(self.ees.calls('PATCH')), 5)
+        self.assertEqual(self.ees.calls('POST')[1:], [])
+
+    def test_the_expiration_time_that_the_ees_chooses_is_kept_69b0bbeff909(self):
+        # TS 23.558 table 8.4.3.3.5-1: the EES may answer the update with the expiration time of the updated registration (200 with the resource)
+        self.ees.update_with_body = True
+        self.ees.exp_time_on_update = stamp(self.start + 301 + 100)
+        self.step(301)
+        self.assertEqual(len(self.ees.calls('PATCH')), 1)
+        self.step(49)
+        self.assertEqual(len(self.ees.calls('PATCH')), 1)
+        self.step(2)
+        self.assertEqual(len(self.ees.calls('PATCH')), 2)
+
+    def test_a_registration_that_does_not_expire_is_not_renewed_69b0bbeff909(self):
+        # TS 23.558 table 8.4.3.3.3-1: "If the Expiration time IE is not included, it indicates that the registration never expires."
+        ees = FakeEes()
+        reg = edge.from_context(FakeContext(), clock=self.clock, transport=ees.transport())
+        run(reg.step())
+        self.clock.now += 10 ** 7
+        run(reg.step())
+        self.assertEqual(ees.calls('PATCH') + ees.calls('PUT'), [])
+        self.assertTrue(reg.registered)
+
+    def test_the_as_may_propose_the_expiration_time_69b0bbeff909(self):
+        # TS 23.558 clause 8.4.3.2.2: the request "may include proposed expiration time for the registration"
+        ees = FakeEes()
+        reg = edge.from_context(FakeContext({**MINIMAL, (SECTION, 'registration_lifetime'): '900'}), clock=self.clock, transport=ees.transport())
+        run(reg.step())
+        self.assertEqual(json.loads(ees.calls('POST')[0].content)['expTime'], stamp(self.clock.now + 900))
+        for value in ('0', '-5', 'soon'):
+            with self.subTest(value=value):
+                with self.assertRaises(edge.EdgeConfigError):
+                    edge.from_context(FakeContext({**MINIMAL, (SECTION, 'registration_lifetime'): value}))
+
+    def test_a_renewal_that_fails_is_tried_again_before_the_expiration_69b0bbeff909(self):
+        self.ees.update_answers = [503, 'down']
+        self.step(301)
+        self.assertEqual(len(self.ees.calls('PATCH')), 1)
+        self.step(1)
+        self.assertEqual(len(self.ees.calls('PATCH')), 1)
+        self.step(5)
+        self.assertEqual(len(self.ees.calls('PATCH')), 2)
+        self.step(10)
+        self.assertEqual(len(self.ees.calls('PATCH')), 3)
+        self.assertTrue(self.reg.registered)
+        # taken at last: the next renewal is half the new lifetime away
+        self.step(299)
+        self.assertEqual(len(self.ees.calls('PATCH')), 3)
+
+    def test_a_renewal_that_the_ees_refuses_is_not_repeated_and_the_registration_is_made_again_after_it_expired_69b0bbeff909(self):
+        self.ees.update_answers = [400]
+        self.step(301)
+        self.step(100)
+        self.assertEqual(len(self.ees.calls('PATCH')), 1)
+        self.ees.registrations.clear()
+        self.step(200)
+        self.assertEqual(len(self.ees.calls('PATCH')), 1)
+        self.assertEqual(len(self.ees.calls('POST')), 2)
+        self.assertTrue(self.reg.registered)
+
+    def test_a_registration_that_the_ees_does_not_know_any_more_is_made_again_69b0bbeff909(self):
+        # a 404 answer: the EES deleted the "Individual EAS Registration" resource
+        self.ees.registrations.clear()
+        self.step(301)
+        self.assertEqual(len(self.ees.calls('POST')), 2)
+        self.assertTrue(self.reg.registered)
+        self.assertEqual(self.reg.registration_uri, API + '/registrations/reg-2')
+
+    def test_a_registration_that_expired_is_made_again_69b0bbeff909(self):
+        # "If the registration update request is not sent before the expiry time, then the EES shall delete the corresponding "Individual EAS
+        # Registration" resource": the AS that could not renew in time registers again
+        self.ees.update_answers = [503] * 50
+        self.step(301)
+        self.assertEqual(len(self.ees.calls('POST')), 1)
+        self.ees.registrations.clear()
+        self.step(400)
+        self.assertEqual(len(self.ees.calls('POST')), 2)
+        self.assertTrue(self.reg.registered)
+
+    def test_the_deregistration_goes_to_the_registration_that_stands_69b0bbeff909(self):
+        self.ees.registrations.clear()
+        self.step(301)
+        run(self.reg.stop())
+        self.assertEqual([str(r.url) for r in self.ees.calls('DELETE')], [API + '/registrations/reg-2'])
+
+
+class ProfileUpdate(unittest.TestCase):
+    '''TS 23.558 clause 8.4.3.1: "If there is a change in the requirements or the information of an EAS, it uses the EAS registration update
+    procedure to update the EES."; TS 29.558 clause 5.2.2.3.2: an HTTP PUT with the EASRegistration data structure'''
+    def setUp(self):
+        self.clock = Clock()
+        self.ees = FakeEes()
+        self.ctx = FakeContext()
+        self.reg = edge.from_context(self.ctx, clock=self.clock, transport=self.ees.transport())
+        run(self.reg.step())
+        self.assertTrue(self.reg.registered)
+
+    def step(self, seconds=10):
+        self.clock.now += seconds
+        run(self.reg.step())
+
+    def test_a_profile_that_changed_is_sent_by_put_69b0bbeff909(self):
+        self.ctx.options[(SECTION, 'endpoint_ipv4')] = '192.0.2.50'
+        self.ctx.options[(SECTION, 'eas_type')] = 'Media delivery'
+        self.step()
+        puts = self.ees.calls('PUT')
+        self.assertEqual([str(r.url) for r in puts], [API + '/registrations/reg-1'])
+        self.assertEqual(puts[0].headers['content-type'], 'application/json')
+        self.assertEqual(json.loads(puts[0].content), {'easProf': {'easId': 'urn:example:5gms-as', 'flexEasType': 'Media delivery',
+                                                                  'endPt': {'fqdn': 'as1.edge.example.net', 'ipv4Addrs': ['192.0.2.50']}}})
+        self.assertEqual(self.ees.registrations['reg-1']['easProf']['endPt']['ipv4Addrs'], ['192.0.2.50'])
+        # what the EES holds is the profile now: nothing more is sent
+        self.step()
+        self.assertEqual(len(self.ees.calls('PUT')), 1)
+
+    def test_a_profile_that_did_not_change_is_not_sent_69b0bbeff909(self):
+        self.step(1000)
+        self.assertEqual(self.ees.calls('PUT') + self.ees.calls('PATCH'), [])
+
+    def test_the_update_answered_with_the_resource_is_taken_too_69b0bbeff909(self):
+        # TS 29.558 clause 5.2.2.3.2: "an HTTP "200 OK" status code with the response body including a representation of the updated resource"
+        self.ees.update_with_body = True
+        self.ctx.options[(SECTION, 'endpoint_ipv4')] = '192.0.2.50'
+        self.step()
+        self.step()
+        self.assertEqual(len(self.ees.calls('PUT')), 1)
+
+    def test_the_update_keeps_the_expiration_time_that_the_as_knows_69b0bbeff909(self):
+        # an EASRegistration without expTime means that the registration never expires (table 8.1.5.2.2-1): the AS that holds a registration with
+        # an expiration time proposes one again
+        ees = FakeEes()
+        ees.exp_time = stamp(self.clock.now + 600)
+        ctx = FakeContext()
+        reg = edge.from_context(ctx, clock=self.clock, transport=ees.transport())
+        run(reg.step())
+        ctx.options[(SECTION, 'endpoint_ipv4')] = '192.0.2.50'
+        self.clock.now += 10
+        run(reg.step())
+        self.assertEqual(json.loads(ees.calls('PUT')[0].content)['expTime'], stamp(self.clock.now + 600))
+
+    def test_the_easid_is_not_replaced_so_a_new_one_is_a_new_registration_69b0bbeff909(self):
+        # TS 29.558 clause 5.2.2.3.2: "This request shall not replace the "easId" attribute of the existing resource."
+        self.ctx.options[(SECTION, 'eas_id')] = 'urn:example:another'
+        self.step()
+        self.assertEqual(self.ees.calls('PUT'), [])
+        self.assertEqual([str(r.url) for r in self.ees.calls('DELETE')], [API + '/registrations/reg-1'])
+        self.assertEqual({r['easProf']['easId'] for r in self.ees.registrations.values()}, {'urn:example:another'})
+        self.assertEqual(self.reg.registration_uri, API + '/registrations/reg-2')
+
+    def test_an_update_that_the_ees_refuses_is_not_repeated_until_the_configuration_changes_again_69b0bbeff909(self):
+        self.ees.update_answers = [400]
+        self.ctx.options[(SECTION, 'endpoint_ipv4')] = '192.0.2.50'
+        self.step()
+        self.step(1000)
+        self.assertEqual(len(self.ees.calls('PUT')), 1)
+        self.assertTrue(self.reg.registered)
+        self.ctx.options[(SECTION, 'endpoint_ipv4')] = '192.0.2.51'
+        self.step()
+        self.assertEqual(len(self.ees.calls('PUT')), 2)
+        self.assertEqual(self.ees.registrations['reg-1']['easProf']['endPt']['ipv4Addrs'], ['192.0.2.51'])
+
+    def test_an_update_that_fails_is_tried_again_69b0bbeff909(self):
+        self.ees.update_answers = [503, 'down']
+        self.ctx.options[(SECTION, 'endpoint_ipv4')] = '192.0.2.50'
+        self.step()
+        self.step(5)
+        self.step(10)
+        self.assertEqual(len(self.ees.calls('PUT')), 3)
+        self.assertEqual(self.ees.registrations['reg-1']['easProf']['endPt']['ipv4Addrs'], ['192.0.2.50'])
+
+    def test_a_registration_that_the_ees_does_not_know_any_more_is_made_again_with_the_new_profile_69b0bbeff909(self):
+        self.ees.registrations.clear()
+        self.ctx.options[(SECTION, 'endpoint_ipv4')] = '192.0.2.50'
+        self.step()
+        self.assertEqual(len(self.ees.calls('POST')), 2)
+        self.assertEqual(json.loads(self.ees.calls('POST')[1].content)['easProf']['endPt']['ipv4Addrs'], ['192.0.2.50'])
+
+    def test_a_configuration_that_is_not_usable_keeps_the_profile_that_stands_69b0bbeff909(self):
+        self.ctx.options[(SECTION, 'endpoint_ipv4')] = 'not an address'
+        with self.assertLogs('EasRegistrar', level='WARNING') as logged:
+            self.step()
+            self.step()
+        self.assertEqual(len(logged.records), 1)
+        self.assertEqual(self.ees.calls('PUT'), [])
+        self.assertTrue(self.reg.registered)
+
+    def test_the_ees_and_the_credentials_are_read_at_the_start_only_69b0bbeff909(self):
+        self.ctx.options[(SECTION, 'ees_url')] = 'https://another.example.net'
+        with self.assertLogs('EasRegistrar', level='WARNING') as logged:
+            self.step()
+        self.assertIn('restart', logged.output[0])
+        self.assertEqual(self.ees.calls('PUT'), [])
+
+    def test_a_registration_that_was_refused_is_tried_again_with_a_new_profile_69b0bbeff909(self):
+        ees = FakeEes()
+        ees.post_answers = [403]
+        ctx = FakeContext()
+        reg = edge.from_context(ctx, clock=self.clock, transport=ees.transport())
+        run(reg.step())
+        self.clock.now += 100
+        run(reg.step())
+        self.assertEqual(len(ees.calls('POST')), 1)
+        ctx.options[(SECTION, 'endpoint_ipv4')] = '192.0.2.50'
+        self.clock.now += 10
+        run(reg.step())
+        self.assertEqual(len(ees.calls('POST')), 2)
+        self.assertTrue(reg.registered)
 
 
 class Profile(unittest.TestCase):

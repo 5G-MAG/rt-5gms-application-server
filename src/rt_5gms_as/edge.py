@@ -13,6 +13,7 @@
 # The 5GMS AS as an Edge Application Server (EAS) that registers with the Edge Enabler Server (EES) over reference point EDGE-3
 # (TS 26.501 V19.4.0 clause 4.5.2, TS 23.558 V19.10.0 clause 8.4.3, TS 29.558 V19.8.0 clauses 5.2 and 8.1, Eees_EASRegistration API):
 #   - registers its EAS Profile (Eees_EASRegistration_Request),
+#   - renews the registration before its expiration time and updates it when the profile changes (Eees_EASRegistration_Update),
 #   - deregisters at exit (Eees_EASRegistration_Deregister).
 #
 # A 5GMS AS is edge-enabled when the section 5gms_as.edge of the configuration file names the EES. The instance is configured as the clause 8.1
@@ -31,6 +32,7 @@ Configuration, in the section ``[5gms_as.edge]`` of the application configuratio
     endpoint_ipv6 = 2001:db8::10
     endpoint_uri = https://as1.edge.example.net/
     eas_profile_file = /etc/rt-5gms/as/eas-profile.json   # more attributes of the EAS Profile (TS 29.558 table 8.1.5.2.3-1), as JSON
+    registration_lifetime = 3600                 # seconds of the registration that the AS proposes (default: none, the EES chooses)
     oauth_client_id = as1                        # client credentials grant at the authorization server, if the EES asks for a token
     oauth_client_secret = change-me
     oauth_token_url = https://authz.example.net/oauth2/token
@@ -48,10 +50,12 @@ import re
 import ssl
 import time
 import urllib.parse
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Dict, List, Optional
 
 import httpx
+from dateutil import parser as dateparser
 
 from .m3d import AfClient, AfError
 
@@ -79,6 +83,8 @@ RETRY_FIRST_SECONDS = 5
 RETRY_LAST_SECONDS = 300
 # the longest time that the deregistration at exit may take
 DEREGISTER_TIMEOUT_SECONDS = 5
+# how often the AS looks at its configuration for a profile that changed (the configuration is read again at SIGHUP)
+CONFIGURATION_CHECK_SECONDS = 5
 
 
 class EdgeConfigError(ValueError):
@@ -214,6 +220,11 @@ class Settings(object):
             # the OpenAPI definition has tokenUrl as a variable; no text gives the address of the authorization server
             raise EdgeConfigError('The option oauth_client_id needs the option oauth_token_url')
         self.ca_file, self.client_certificate, self.client_key = get('ca_file'), get('client_certificate_file'), get('client_key_file')
+        self.lifetime: Optional[int] = None
+        if get('registration_lifetime'):
+            if not get('registration_lifetime').isdigit() or int(get('registration_lifetime')) < 1:
+                raise EdgeConfigError('The option registration_lifetime has to be a number of seconds, one or more')
+            self.lifetime = int(get('registration_lifetime'))
         self.profile = check_profile(self.__profile(context, get))
 
     @staticmethod
@@ -246,6 +257,28 @@ class Settings(object):
         return profile
 
 
+def _timestamp(seconds: float) -> str:
+    '''DateTime of the OpenAPI definition (RFC 3339), UTC'''
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _json(response: httpx.Response) -> Any:
+    '''The body of a response as JSON; None when there is none or it is not JSON'''
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
+def _expiration(body: Any) -> Optional[float]:
+    '''The expiration time (expTime) of an EASRegistration that the EES sent back, as seconds since the epoch; None if it has none'''
+    try:
+        moment = dateparser.isoparse(body['expTime'])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (moment if moment.tzinfo is not None else moment.replace(tzinfo=timezone.utc)).timestamp()
+
+
 def _retry_after(headers: Any, now: float) -> Optional[float]:
     '''The time that the Retry-After header field of a response asks to wait (RFC 9110 clause 10.2.3), in seconds'''
     value = (headers.get('retry-after') or '').strip()
@@ -261,15 +294,29 @@ def _retry_after(headers: Any, now: float) -> Optional[float]:
 
 class EasRegistrar(object):
     '''The EAS function of the AS for the registration with the EES (TS 23.558 clause 8.4.3, TS 29.558 clause 5.2)'''
-    def __init__(self, settings: Settings, client: AfClient, clock: Callable[[], float] = time.time):
+    def __init__(self, settings: Settings, client: AfClient, clock: Callable[[], float] = time.time, reload: Optional[Callable[[], Settings]] = None):
         self.__settings = settings
+        self.__profile = settings.profile
+        self.__lifetime_option = settings.lifetime
         self.__client = client
         self.__clock = clock
+        self.__reload = reload
         self.__log = logging.getLogger(self.__class__.__name__)
+        # the registration: the resource at the EES, the profile that it holds and when it expires
         self.__uri: Optional[str] = None
+        self.__sent: Optional[Dict[str, Any]] = None
+        self.__expires: Optional[float] = None
+        self.__granted = 0.0
+        self.__renew_at = 0.0
+        # what is tried again, and when
         self.__next_try = 0.0
         self.__failures = 0
         self.__refused = False
+        self.__next_update = 0.0
+        self.__update_failures = 0
+        self.__update_refused: Optional[Dict[str, Any]] = None
+        self.__next_check = 0.0
+        self.__reported: Optional[str] = None
         self.__task: Optional[asyncio.Future] = None
 
     @property
@@ -279,19 +326,23 @@ class EasRegistrar(object):
 
     @property
     def registration_uri(self) -> Optional[str]:
-        '''The URI of the "Individual EAS Registration" resource that the EES created'''
+        '''The URI of the Individual EAS Registration resource that the EES created'''
         return self.__uri
 
     #### Eees_EASRegistration_Request (TS 29.558 clause 5.2.2.2.2) ####
     async def __register(self) -> None:
         now = self.__clock()
         url = self.__settings.api + '/registrations'
-        body = {'easProf': self.__settings.profile}
+        profile = self.__profile
+        body: Dict[str, Any] = {'easProf': profile}
+        if self.__lifetime_option:
+            # TS 23.558 clause 8.4.3.2.2: the request may include a proposed expiration time for the registration
+            body['expTime'] = _timestamp(now + self.__lifetime_option)
         try:
             response = await self.__client.request('POST', url, content=json.dumps(body).encode('utf-8'),
                                                    headers={'Content-Type': 'application/json', 'Accept': 'application/json, application/problem+json'})
         except AfError as err:
-            self.__log.warning('Registration of the EAS %s with the EES %s failed: %s', self.__settings.profile['easId'], self.__settings.ees_url, err)
+            self.__log.warning('Registration of the EAS %s with the EES %s failed: %s', profile['easId'], self.__settings.ees_url, err)
             self.__failed(now)
             return
         status = response.status_code
@@ -304,8 +355,11 @@ class EasRegistrar(object):
                 self.__refused = True
                 return
             self.__uri = urllib.parse.urljoin(url, location)
+            self.__sent = profile
             self.__failures = 0
-            self.__log.info('The EAS %s is registered with the EES at %s', self.__settings.profile['easId'], self.__uri)
+            self.__update_failures, self.__next_update, self.__update_refused = 0, 0.0, None
+            self.__granted_until(now, _expiration(_json(response)))
+            self.__log.info('The EAS %s is registered with the EES at %s', profile['easId'], self.__uri)
         elif status in (408, 429) or status >= 500:
             self.__log.warning('The EES answered %d to the registration of the EAS: %s', status, self.__problem(response))
             self.__failed(now, _retry_after(response.headers, now))
@@ -328,9 +382,84 @@ class EasRegistrar(object):
         delay = min(RETRY_LAST_SECONDS, RETRY_FIRST_SECONDS * 2 ** (self.__failures - 1))
         self.__next_try = now + (wait if wait is not None else delay)
 
+    def __granted_until(self, now: float, expires: Optional[float]) -> None:
+        '''The registration expires at a time (None: never): the AS asks for a new time when half of the time that it was given has passed'''
+        self.__expires = expires
+        if expires is not None:
+            self.__granted = max(1.0, expires - now)
+            self.__renew_at = now + self.__granted / 2
+
+    #### Eees_EASRegistration_Update (TS 29.558 clause 5.2.2.3.2) ####
+    async def __update(self, now: float, method: str, body: Dict[str, Any], content_type: str, proposed: Optional[float]) -> bool:
+        '''One update request; True when the EES took it. A registration that the EES does not know is forgotten, so that it is made again.'''
+        try:
+            response = await self.__client.request(method, self.__uri, content=json.dumps(body).encode('utf-8'),
+                                                   headers={'Content-Type': content_type, 'Accept': 'application/json, application/problem+json'})
+        except AfError as err:
+            self.__log.warning('Update of the registration at %s failed: %s', self.__uri, err)
+            self.__update_failed(now)
+            return False
+        status = response.status_code
+        if status in (200, 204):
+            self.__update_failures, self.__next_update = 0, 0.0
+            # 204: the registration is as the request said; 200: the EES may have chosen another expiration time (TS 23.558 table 8.4.3.3.5-1)
+            expires = _expiration(_json(response)) if status == 200 and response.content else proposed
+            self.__granted_until(now, expires)
+            return True
+        if status == 404:
+            self.__log.warning('The EES does not know the registration at %s any more; the EAS registers again', self.__uri)
+            self.__forget()
+        elif status in (408, 429) or status >= 500:
+            self.__log.warning('The EES answered %d to the update of the registration at %s: %s', status, self.__uri, self.__problem(response))
+            self.__update_failed(now, _retry_after(response.headers, now))
+        else:
+            self.__log.error('The EES refused the update of the registration at %s with %d: %s', self.__uri, status, self.__problem(response))
+            if method == 'PATCH' and self.__expires is not None:
+                # the renewal is not repeated: the registration expires and the EAS registers again
+                self.__renew_at = self.__expires
+            else:
+                self.__update_refused = self.__profile
+        return False
+
+    def __update_failed(self, now: float, wait: Optional[float] = None) -> None:
+        self.__update_failures += 1
+        delay = wait if wait is not None else min(RETRY_LAST_SECONDS, RETRY_FIRST_SECONDS * 2 ** (self.__update_failures - 1))
+        if self.__expires is not None:
+            # before the registration expires there have to be more tries
+            delay = min(delay, max(1.0, (self.__expires - now) / 2))
+        self.__next_update = now + delay
+
+    def __forget(self) -> None:
+        '''The EES does not hold the registration (any more)'''
+        self.__uri, self.__sent, self.__expires = None, None, None
+        self.__next_try = 0.0
+
+    async def __renew(self, now: float) -> None:
+        '''The expiration time is near: ask for a new one (EASRegistrationPatch)'''
+        proposed = now + (self.__lifetime_option or self.__granted)
+        await self.__update(now, 'PATCH', {'expTime': _timestamp(proposed)}, 'application/merge-patch+json', proposed)
+
+    async def __replace(self, now: float) -> None:
+        '''The profile changed: the EASRegistration is replaced (PUT)'''
+        profile = self.__profile
+        if self.__sent is not None and profile['easId'] != self.__sent['easId']:
+            # the easId of a registration is not replaced (TS 29.558 clause 5.2.2.3.2): this is another registration
+            await self.__deregister()
+            return
+        body: Dict[str, Any] = {'easProf': profile}
+        proposed = None
+        if self.__expires is not None:
+            # a registration without an expiration time does not expire, so the AS that holds one with a time asks for a time again
+            proposed = now + (self.__lifetime_option or self.__granted)
+            body['expTime'] = _timestamp(proposed)
+        if await self.__update(now, 'PUT', body, 'application/json', proposed):
+            self.__sent = profile
+            self.__log.info('The registration of the EAS at %s is updated with the profile that changed', self.__uri)
+
     #### Eees_EASRegistration_Deregister (TS 29.558 clause 5.2.2.4.2) ####
     async def __deregister(self) -> None:
-        uri, self.__uri = self.__uri, None
+        uri = self.__uri
+        self.__forget()
         if uri is None:
             return
         try:
@@ -343,10 +472,50 @@ class EasRegistrar(object):
         else:
             self.__log.warning('The EES answered %d to the deregistration of the EAS at %s: %s', response.status_code, uri, self.__problem(response))
 
+    #### The configuration that changes ####
+    def __check_configuration(self, now: float) -> None:
+        '''The profile and the lifetime follow the configuration (read again at SIGHUP); the EES and its credentials are those of the start'''
+        if self.__reload is None or now < self.__next_check:
+            return
+        self.__next_check = now + CONFIGURATION_CHECK_SECONDS
+        try:
+            current = self.__reload()
+        except EdgeConfigError as err:
+            if str(err) != self.__reported:
+                self.__reported = str(err)
+                self.__log.warning('The section %s is not usable, the EAS keeps what it has: %s', SECTION, err)
+            return
+        connection = lambda s: (s.ees_url, s.oauth, s.ca_file, s.client_certificate, s.client_key)
+        if connection(current) != connection(self.__settings):
+            message = 'The EES and its credentials of the section %s changed: the AS has to be restarted to use them' % SECTION
+            if message != self.__reported:
+                self.__reported = message
+                self.__log.warning(message)
+        else:
+            self.__reported = None
+        if current.profile != self.__profile:
+            self.__profile = current.profile
+            # a registration that was refused may be accepted with the new profile
+            if self.__refused:
+                self.__refused, self.__failures, self.__next_try = False, 0, 0.0
+        self.__lifetime_option = current.lifetime
+
     #### The loop ####
     async def step(self) -> None:
-        '''What is due now: the registration, when the AS is not registered and the time to try has come'''
-        if self.__uri is None and not self.__refused and self.__clock() >= self.__next_try:
+        '''What is due now: the registration, the renewal before the expiration time, the update of a profile that changed'''
+        now = self.__clock()
+        self.__check_configuration(now)
+        if self.__uri is not None and self.__expires is not None and now >= self.__expires:
+            # TS 29.558 clause 5.2.2.2.2: the EES deletes the registration that is not renewed in time
+            self.__log.warning('The registration of the EAS at %s expired without a renewal; the EAS registers again', self.__uri)
+            self.__forget()
+        if self.__uri is not None and now >= self.__next_update:
+            if self.__sent != self.__profile and self.__profile != self.__update_refused:
+                await self.__replace(now)
+            elif self.__expires is not None and now >= self.__renew_at:
+                await self.__renew(now)
+        # also after an update that found that the EES does not hold the registration
+        if self.__uri is None and not self.__refused and now >= self.__next_try:
             await self.__register()
 
     async def __loop(self) -> None:
@@ -394,4 +563,4 @@ def from_context(context: Any, clock: Callable[[], float] = time.time, transport
         transport = httpx.AsyncHTTPTransport(verify=tls)
     client_id, client_secret, scope, token_url = settings.oauth
     client = AfClient(settings.ees_url, client_id or None, client_secret, scope or None, token_url or None, transport=transport, clock=clock)
-    return EasRegistrar(settings, client, clock)
+    return EasRegistrar(settings, client, clock, reload=lambda: Settings(context))
