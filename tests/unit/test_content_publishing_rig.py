@@ -121,5 +121,38 @@ class ContributionAndEgestByPush(unittest.TestCase):
         self.assertEqual([(entry[0], entry[1], entry[2]) for entry in got], [('PUT', '/ap/up1/in/seg1.m4s', b'one'), ('PUT', '/ap/up1/live/main.mpd', b'<MPD/>')])
 
 
+@unittest.skipUnless(HAVE_NGINX, 'no openresty binary')
+class ChainedAtM10u(unittest.TestCase):
+    '''Two AS instances (each with a private nginx) with Content Publishing Configurations that are chained (TS 26.510 V19.2.0 clause 5.2.9.2)'''
+    def downstream(self, **changes):
+        proxy = Proxy({}, cpcs={'down': cpc_dict(**changes)})
+        self.addCleanup(proxy.stop)
+        return proxy
+
+    def test_an_upstream_as_pulls_the_objects_that_the_downstream_as_published_efb421e8d041_7929ebd94836(self):
+        down = self.downstream(egestConfiguration={'mode': 'PULL', 'protocol': 'urn:3gpp:5gms:content-protocol:http-pull', 'baseURL': 'http://127.0.0.1/m2u/down1/'})
+        contribution = {'contributionId': 'c1', 'mode': 'PULL', 'baseURL': 'http://127.0.0.1:%d/m2u/down1/' % down.port}
+        up = Proxy({}, cpcs={'up': cpc_dict(contributionConfigurations=[contribution])})
+        self.addCleanup(up.stop)
+        self.assertEqual(up.get(M2U, '/m2u/ps1/asset/seg1.m4s')[0], 404)
+        self.assertEqual(down.send('PUT', M4U, '/m4u/ps1/asset/seg1.m4s', b'one')[0], 200)
+        status, headers, body = up.get(M2U, '/m2u/ps1/asset/seg1.m4s')
+        self.assertEqual((status, body), (200, b'one'))
+
+    def test_a_downstream_as_pushes_to_the_contribution_of_the_upstream_as_de8af5734ca4_2a19ee94f425(self):
+        contribution = dict(cpc_dict()['contributionConfigurations'][0], canonicalDomainName='127.0.0.1', baseURL='http://127.0.0.1/m4u/up1/')
+        up = Proxy({}, cpcs={'up': cpc_dict(contributionConfigurations=[contribution])})
+        self.addCleanup(up.stop)
+        down = Proxy({}, cpcs={'down': cpc_dict(egestConfiguration={'mode': 'PUSH', 'protocol': IF1, 'baseURL': 'http://127.0.0.1:%d/m4u/up1/' % up.port})})
+        self.addCleanup(down.stop)
+        self.assertEqual(down.send('PUT', M4U, '/m4u/ps1/asset/seg1.m4s', b'one')[0], 200)
+        deadline = time.time() + 10
+        got = (404, {}, b'')
+        while time.time() < deadline and got[0] != 200:
+            got = up.get(M2U, '/m2u/ps1/asset/seg1.m4s')
+            time.sleep(0.1)
+        self.assertEqual((got[0], got[2]), (200, b'one'))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -816,8 +816,6 @@ class Context(object):
                 raise Context.ValueError('The urlPatternFilter has to be a regular expression without a quotation mark or line end', f'egestConfiguration.cachingConfigurations[{cidx}].urlPatternFilter')
         # what is acceptable but not realised by this AS
         pulling = [contribution for contribution, mode in contributions if mode == 'PULL']
-        if pulling:
-            raise Context.ConfigError('This 5GMS AS cannot pull a contribution from a downstream AS')
         for contribution, mode in contributions:
             if contribution.edge_resources_configuration_id is not None:
                 raise Context.ConfigError('This 5GMS AS cannot realise a contribution configuration as EAS instances (edgeResourcesConfigurationId)')

@@ -45,7 +45,7 @@ from urllib.parse import urlparse, unquote
 
 from ..proxy_factory import WebProxyInterface, WebProxyRegexTimeout, add_web_proxy
 from ..utils import find_executable_on_path, traverse_directory_tree, encode_resource_id, decode_resource_id
-from ..context import Context, INGEST_PULL_PROTOCOLS, INGEST_LOW_LATENCY_PULL_PROTOCOL, INGEST_PUSH_INTERFACE_1, INGEST_PUSH_INTERFACE_2, CONTRIBUTION_PROTOCOL
+from ..context import Context, INGEST_PULL_PROTOCOLS, INGEST_LOW_LATENCY_PULL_PROTOCOL, INGEST_PUSH_INTERFACE_1, INGEST_PUSH_INTERFACE_2, CONTRIBUTION_PROTOCOL, EGEST_LOW_LATENCY_PULL_PROTOCOL
 from .. import m3d
 
 def publishing_token(resource_id: str) -> str:
@@ -60,7 +60,7 @@ class OpenRestyLocationConfig(object):
     Class to hold and compare location configurations
     '''
     def __init__(self, context: Context, path_prefix: str, downstream_prefix_url: str, provisioning_session: str, downstream_query: str = '', low_latency: bool = False,
-                 token: Optional[str] = None):
+                 token: Optional[str] = None, cmcd: bool = True, client_certificate: Optional[str] = None, server_name: bool = False):
         self.__context: Context = context
         if not Context.isProxySafeQuery(downstream_query):
             raise ValueError('The query of the ingest baseURL cannot be written into the web proxy configuration')
@@ -72,6 +72,12 @@ class OpenRestyLocationConfig(object):
         self.provisioning_session: str = provisioning_session
         # TS 26.512 V19.3.0 clauses 8.4 and 10.3: the ingest protocol is the low-latency one, so partially received segments are passed on at once
         self.low_latency: bool = low_latency
+        # CMCD is what the Media Player of an M4d client sends: the location of the egest at M2u or M10u has none of it
+        self.cmcd: bool = cmcd
+        # the file with the certificate and key that are presented to the origin as a client certificate, and whether the host name of the origin is sent in
+        # the TLS handshake (TS 26.510 V19.2.0 table 8.9.3.1-1, certificateId of a contribution configuration by pull)
+        self.client_certificate: Optional[str] = client_certificate
+        self.server_name: bool = server_name
         # any string can be a ResourceId (TS 26.512 V19.3.0 clause 6.4.2): the configuration file has it encoded
         self.__session_token: str = token if token is not None else encode_resource_id(provisioning_session)
         self.rewrite_rules: List[Tuple[str,str]] = []
@@ -141,6 +147,8 @@ class OpenRestyLocationConfig(object):
         if self.path_prefix != other.path_prefix:
             return False
         if self.provisioning_session != other.provisioning_session or self.low_latency != other.low_latency:
+            return False
+        if self.cmcd != other.cmcd or self.client_certificate != other.client_certificate or self.server_name != other.server_name:
             return False
         if self.downstream_prefix_url != other.downstream_prefix_url or self.downstream_query != other.downstream_query:
             return False
@@ -282,6 +290,11 @@ class OpenRestyLocationConfig(object):
         # CMCD data is for the collector of the AS and not for the origin (M2d): its request headers are not passed on
         for hdr in ('CMCD', 'CMCD-Request', 'CMCD-Object', 'CMCD-Status', 'CMCD-Session'):
             ret += f'{prefix}  proxy_set_header {hdr} "";\n'
+        if self.server_name:
+            ret += f'{prefix}  proxy_ssl_server_name on;\n'
+        if self.client_certificate is not None:
+            # the certificate file holds the certificate and its private key (as for ssl_certificate and ssl_certificate_key of a server)
+            ret += f'{prefix}  proxy_ssl_certificate {self.client_certificate};\n{prefix}  proxy_ssl_certificate_key {self.client_certificate};\n'
         ret += self._access_phase(prefix)
         ret += f'''{prefix}  header_filter_by_lua_block {{
 {prefix}    m4daccess.filter_origin_headers()
@@ -323,6 +336,21 @@ class OpenRestyLocationConfig(object):
         allowed_methods = ['GET', 'HEAD'] + (['OPTIONS'] if len(self.cors_aliases) > 0 else [])
         method_test = ' and '.join(f'method ~= "{m}"' for m in allowed_methods)
         allow_header = ', '.join(allowed_methods)
+        cmcd_handler = f'''{prefix}    -- Execute CMCD handler per request 
+{prefix}    if uri:find("%.m4s$") or uri:find("%.mp4$") or uri:find("%.m4v$") or uri:find("%.m4a$") or uri:find("%.mpd$") then
+{prefix}      if cmcd_response and cmcd_response.reportToDashboard then
+{prefix}        local ok, err = pcall(cmcd_response.reportToDashboard)
+{prefix}        if not ok then
+{prefix}          ngx.log(ngx.ERR, "[cmcd] reportToDashboard() failed: ", err)
+{prefix}        end
+{prefix}      end
+{prefix}    end
+''' if self.cmcd else ''
+        cmcd_log = f'''{prefix}  log_by_lua_block {{
+{prefix}    -- the CMCD information of the request goes to the reporter of the AS (reference point M3d), if M3d is configured
+{prefix}    if m3d_cmcd then m3d_cmcd.forward("{self.__session_token}") end
+{prefix}  }}
+''' if self.cmcd else ''
         ret += f'''{prefix}  }}
 {prefix}  rewrite_by_lua_block {{
 {prefix}    local method = ngx.req.get_method()
@@ -341,16 +369,7 @@ class OpenRestyLocationConfig(object):
 {prefix}    ngx.var.downstream_prefix_url = ngx.var.downstream_prefix_url..dynredir.escape_path(ngx.ctx.uri:sub(2))
 {prefix}    -- ngx.log(ngx.DEBUG,"rewrite_by_lua_block: proxy=", ngx.var.downstream_prefix_url,", uri=",uri)
 
-{prefix}    -- Execute CMCD handler per request 
-{prefix}    if uri:find("%.m4s$") or uri:find("%.mp4$") or uri:find("%.m4v$") or uri:find("%.m4a$") or uri:find("%.mpd$") then
-{prefix}      if cmcd_response and cmcd_response.reportToDashboard then
-{prefix}        local ok, err = pcall(cmcd_response.reportToDashboard)
-{prefix}        if not ok then
-{prefix}          ngx.log(ngx.ERR, "[cmcd] reportToDashboard() failed: ", err)
-{prefix}        end
-{prefix}      end
-{prefix}    end
-{prefix}    -- the CMCD query parameter is not passed to the origin either
+{cmcd_handler}{prefix}    -- the CMCD query parameter is not passed to the origin either
 {prefix}    local args = ngx.var.args
 {prefix}    if args then
 {prefix}      ngx.var.args = ngx.re.gsub(args, "(^|&)CMCD=[^&]*", "", "jo")
@@ -362,11 +381,7 @@ class OpenRestyLocationConfig(object):
 {prefix}    -- which is for the AS: the resource is the same for every client)
 {prefix}    ngx.var.m4d_path = ngx.var.m4d_path..dynredir.suffix(dynredir.query(ngx.var.args{key_drop}))
 {prefix}  }}
-{prefix}  log_by_lua_block {{
-{prefix}    -- the CMCD information of the request goes to the reporter of the AS (reference point M3d), if M3d is configured
-{prefix}    if m3d_cmcd then m3d_cmcd.forward("{self.__session_token}") end
-{prefix}  }}
-{prefix}  proxy_pass $downstream_prefix_url{proxy_query};
+{cmcd_log}{prefix}  proxy_pass $downstream_prefix_url{proxy_query};
 {prefix}  proxy_intercept_errors on;
 {prefix}  error_page 301 302 303 307 308 = @handle_redirect;
 '''
@@ -1000,6 +1015,24 @@ class OpenRestyWebProxy(WebProxyInterface):
             store = os.path.join(ctx.publishingDir(), name)
             objects = os.path.join(store, 'objects')
             meta = os.path.join(store, 'meta')
+            pulled = [contribution for contribution, mode in contributions if mode == 'PULL']
+            if pulled:
+                # clause 8.5 and TS 26.510 clause 5.2.9.2 (service chaining by pull): what is requested at the egest baseURL is pulled from the contribution
+                # baseURL, which is the egest baseURL of the downstream AS; the certificate of the contribution is presented to it as a client certificate
+                contribution = pulled[0]
+                base = urlparse(str(contribution.base_url))
+                certificate_filename = ctx.getCertificateFilename(contribution.certificate_id) if contribution.certificate_id is not None else None
+                locn = OpenRestyLocationConfig(ctx, unquote(egest_url.path or '/'), str(contribution.base_url), resource_id,
+                                               low_latency=egest.protocol == EGEST_LOW_LATENCY_PULL_PROTOCOL, token=token, cmcd=False,
+                                               client_certificate=certificate_filename if base.scheme == 'https' else None, server_name=base.scheme == 'https')
+                for cc in egest.caching_configurations or []:
+                    if not locn.addCachingRule(cc.url_pattern_filter, cc.caching_directives.no_cache, cc.caching_directives.max_age, cc.caching_directives.status_code_filters):
+                        return False
+                ekey = (egest_url.hostname, None)
+                if ekey not in server_configs:
+                    server_configs[ekey] = OpenRestyServerConfig(ctx, {egest_url.hostname}, use_cache, None)
+                server_configs[ekey].addLocation(locn)
+                continue
             if egest.mode == 'PULL':
                 # the objects that the contributions put in the store are served by pull at the egest baseURL
                 self._makeIngestDirectory(ctx.publishingDir(), worker, name, 'objects')

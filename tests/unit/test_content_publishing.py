@@ -515,5 +515,144 @@ class EgestByPush(RealisationBase):
                 self.assertFalse(self.ctx.haveContentPublishingConfiguration('p1'))
 
 
+DOWN_EGEST = 'http://down.example.net/m2u/down1/'
+UP_EGEST = {'mode': 'PULL', 'protocol': PULL_EGEST, 'baseURL': 'http://as.example.net/m2u/up1/'}
+
+
+def pulling(**changes):
+    '''A Content Publishing Configuration whose only contribution is pulled from a downstream AS at M10u (TS 26.510 V19.2.0 clause 5.2.9.2): its baseURL is the
+    egest baseURL of the downstream configuration, nominated by the Application Provider'''
+    return dict({'contributionConfigurations': [{'contributionId': 'c1', 'mode': 'PULL', 'baseURL': DOWN_EGEST}], 'egestConfiguration': UP_EGEST}, **changes)
+
+
+class PullContribution(RealisationBase):
+    '''The contribution from a downstream AS by pull at M10u (TS 26.510 V19.2.0 clause 5.2.9.2, TS 26.512 V19.3.0 clause 8.5): the AS pulls what is requested at
+    its egest baseURL from the contribution baseURL'''
+    def test_a_contribution_by_pull_is_a_configuration_this_as_realises_efb421e8d041(self):
+        # clause 5.2.9.2: "It shall use the pull-based content egest method, i.e., the EgestConfiguration.mode attribute is set to PULL, and it shall contain
+        # at least one contribution configuration intended to serve the downstream Media AS at reference point M10. This contribution configuration shall use
+        # the pull-based content contribution method, i.e., the ContributionConfiguration.mode shall be set to PULL."
+        self.assertEqual(self.create('p1', **pulling()), 201)
+        self.assertTrue(self.ctx.haveContentPublishingConfiguration('p1'))
+
+    def test_what_is_requested_at_the_egest_base_url_is_pulled_from_the_contribution_base_url_efb421e8d041_7929ebd94836(self):
+        self.assertEqual(self.create('p1', **pulling()), 201)
+        servers, text = self.realise()
+        # one server, the one of the egest host: nothing is received and nothing is stored
+        self.assertEqual(sorted(name for server in servers.values() for name in server.hostnames), ['as.example.net'])
+        self.assertIn('location /m2u/up1/ {', text)
+        self.assertIn('set $downstream_prefix_url "%s";' % DOWN_EGEST, text)
+        self.assertNotIn('pushingest', text)
+        self.assertNotIn('alias', text)
+        self.assertFalse(os.path.exists(os.path.join(self.ctx.publishingDir(), 'p1', 'objects')))
+
+    def test_the_certificate_is_presented_to_the_downstream_as_as_a_client_certificate_7220261d36e3(self):
+        # table 8.9.3.1-1 certificateId: "In the case of pull-based content contribution (content contribution mode is set to PULL), the referenced
+        # certificate shall be presented as a client certificate to the downstream contributing Media AS at reference point M10."
+        self.ctx.addCertificate('cert1', PEM)
+        contribution = [{'contributionId': 'c1', 'mode': 'PULL', 'baseURL': 'https://down.example.net/m2u/down1/', 'certificateId': 'cert1'}]
+        self.assertEqual(self.create('p1', **pulling(contributionConfigurations=contribution)), 201)
+        servers, text = self.realise()
+        certificate = self.ctx.getCertificateFilename('cert1')
+        self.assertIn('proxy_ssl_certificate %s;' % certificate, text)
+        self.assertIn('proxy_ssl_certificate_key %s;' % certificate, text)
+        self.assertIn('proxy_ssl_server_name on;', text)
+        # it is not the server certificate of this AS: the egest host has none
+        self.assertEqual([server.certificate_file for server in servers.values()], [None])
+        self.assertNotIn('listen 443', text)
+        self.assertEqual(self.outcome(self.server.destroy_server_certificate, 'cert1', request=request('/certificates/cert1', None))[0], 409)
+
+    def test_without_a_certificate_no_client_certificate_is_presented_7220261d36e3(self):
+        contribution = [{'contributionId': 'c1', 'mode': 'PULL', 'baseURL': 'https://down.example.net/m2u/down1/'}]
+        self.assertEqual(self.create('p1', **pulling(contributionConfigurations=contribution)), 201)
+        text = self.realise()[1]
+        self.assertNotIn('proxy_ssl_certificate', text)
+        self.assertIn('set $downstream_prefix_url "https://down.example.net/m2u/down1/";', text)
+
+    def test_a_certificate_that_is_not_there_is_400_7220261d36e3(self):
+        contribution = [{'contributionId': 'c1', 'mode': 'PULL', 'baseURL': 'https://down.example.net/m2u/down1/', 'certificateId': 'nothere'}]
+        self.assertEqual(self.create('p1', **pulling(contributionConfigurations=contribution)), 400)
+
+    def test_the_caching_configurations_of_the_egest_apply_to_the_content_that_is_pulled_e3aec8beb012_4ed661647e1b_e383c0d69420(self):
+        egest = dict(UP_EGEST, cachingConfigurations=[{'urlPatternFilter': r'\.m4s$', 'cachingDirectives': {'maxAge': 60}},
+                                                       {'urlPatternFilter': r'\.mpd$', 'cachingDirectives': {'noCache': True}}])
+        self.assertEqual(self.create('p1', **pulling(egestConfiguration=egest)), 201)
+        text = self.realise()[1]
+        self.assertIn('proxy_cache_valid any 60s;', text)
+        self.assertIn('add_header Cache-Control "no-cache, no-store, max-age=0" always;', text)
+
+    def test_the_low_latency_egest_is_for_the_content_that_is_pulled(self):
+        egest = dict(UP_EGEST, protocol='urn:3gpp:5gms:content-protocol:http-ll-pull')
+        self.assertEqual(self.create('p1', **pulling(egestConfiguration=egest)), 201)
+        self.assertIn('proxy_buffering off;', self.realise()[1])
+
+    def test_no_media_player_information_is_collected_at_the_egest(self):
+        self.assertEqual(self.create('p1', **pulling()), 201)
+        text = self.realise()[1]
+        self.assertNotIn('m3d_cmcd', text)
+        self.assertNotIn('cmcd_response', text)
+
+    def test_what_this_as_cannot_pull_is_500_and_leaves_nothing(self):
+        second = {'contributionId': 'c2', 'mode': 'PULL', 'baseURL': 'http://down2.example.net/m2u/down2/'}
+        pushed = dict(cpc_dict()['contributionConfigurations'][0], contributionId='c3')
+        for what, changes in (('two contributions by pull', pulling(contributionConfigurations=pulling()['contributionConfigurations'] + [second])),
+                              ('a contribution by pull and one by push', pulling(contributionConfigurations=pulling()['contributionConfigurations'] + [pushed])),
+                              ('a contribution by pull for an egest by push', pulling(egestConfiguration=PUSH_EGEST)),
+                              ('a contribution by pull for the interface 1 egest', pulling(egestConfiguration=dict(UP_EGEST, protocol=IF1)))):
+            with self.subTest(what):
+                self.assertEqual(self.create('p1', **changes), 500)
+                self.assertFalse(self.ctx.haveContentPublishingConfiguration('p1'))
+
+    def test_a_contribution_by_pull_has_no_domain_name_of_its_own_efb421e8d041(self):
+        # table 8.9.3.1-1: "this property shall be omitted because the Media AS acts as the pulling client in this case"
+        contribution = [{'contributionId': 'c1', 'mode': 'PULL', 'baseURL': DOWN_EGEST, 'canonicalDomainName': 'up.example.net'}]
+        self.assertEqual(self.create('p1', **pulling(contributionConfigurations=contribution)), 400)
+
+
+class ServiceChaining(RealisationBase):
+    '''Two Content Publishing Configurations that are chained at M10u (TS 26.510 V19.2.0 clause 5.2.9.2): the upstream one is provisioned first for a push, the
+    downstream one first for a pull'''
+    UP_CONTRIBUTION = 'http://up.example.net/m4u/up1/'
+
+    def upstream(self, **egest):
+        contribution = {'contributionId': 'u1', 'mode': 'PUSH', 'canonicalDomainName': 'up.example.net', 'baseURL': self.UP_CONTRIBUTION}
+        return {'contributionConfigurations': [contribution], 'egestConfiguration': dict(UP_EGEST, **egest)}
+
+    def downstream_push(self):
+        contribution = {'contributionId': 'd1', 'mode': 'PUSH', 'canonicalDomainName': 'down.example.net', 'baseURL': 'http://down.example.net/m4u/down1/'}
+        return {'contributionConfigurations': [contribution], 'egestConfiguration': {'mode': 'PUSH', 'protocol': IF1, 'baseURL': self.UP_CONTRIBUTION}}
+
+    def test_a_downstream_as_pushes_to_the_contribution_of_the_upstream_as_36696ee2dab2_2a19ee94f425_de8af5734ca4(self):
+        # clause 5.2.9.2: "The upstream Media AS Content Publishing Configuration shall be provisioned first. It may use either the push-based content egest
+        # method [...] or the pull-based content egest method"; "The downstream Media AS Content Publishing Configuration shall be provisioned after the
+        # upstream Media AS using the push-based content egress method"; "The EgestConfiguration.baseURL property shall be set by the Media Application
+        # Provider in the request message body to be the same value as the ContributionConfiguration.baseURL"
+        for number, egest in enumerate(({}, {'mode': 'PUSH', 'protocol': IF1, 'baseURL': 'http://ap.example.net/in/up1/'})):
+            with self.subTest(egest or 'upstream egest by pull'):
+                up, down = 'up%d' % number, 'down%d' % number
+                self.assertEqual(self.create(up, **self.upstream(**egest) if egest == {} else dict(self.upstream(), egestConfiguration=egest)), 201)
+                self.assertEqual(self.create(down, **self.downstream_push()), 201)
+                text = self.realise()[1]
+                # the downstream AS publishes by PUT to the contribution baseURL of the upstream AS, which receives it at that baseURL
+                self.assertEqual(self.ingest_json(text, 'location "/m4u/down1/"')['distributions'], [{'url': self.UP_CONTRIBUTION, 'rules': [], 'method': 'PUT'}])
+                received = self.ingest_json(text, 'location "/m4u/up1/"')['distributions'][0]
+                self.assertEqual(('dir' in received, 'url' in received), (egest == {}, egest != {}))
+                for name in (up, down):
+                    self.ctx.setContentPublishingConfigurationActive(name, False)
+
+    def test_an_upstream_as_pulls_from_the_egest_of_a_downstream_as_7929ebd94836_efb421e8d041(self):
+        # clause 5.2.9.2: "The downstream Media AS Content Publishing Configuration shall be provisioned first using the pull-based content egress method"
+        down_contribution = {'contributionId': 'd1', 'mode': 'PUSH', 'canonicalDomainName': 'down.example.net', 'baseURL': 'http://down.example.net/m4u/down1/'}
+        down_egest = {'mode': 'PULL', 'protocol': PULL_EGEST, 'baseURL': DOWN_EGEST}
+        self.assertEqual(self.create('down', contributionConfigurations=[down_contribution], egestConfiguration=down_egest), 201)
+        self.assertEqual(self.create('up', **pulling()), 201)
+        servers, text = self.realise()
+        objects = os.path.join(self.ctx.publishingDir(), 'down', 'objects')
+        # the downstream AS serves what it received at its egest baseURL, the upstream AS pulls it from there
+        self.assertIn('location /m2u/down1/ {\n    alias %s/;' % objects, text.replace('\n  ', '\n'))
+        self.assertIn('set $downstream_prefix_url "%s";' % DOWN_EGEST, text)
+        self.assertIn('location /m2u/up1/ {', text)
+
+
 if __name__ == '__main__':
     unittest.main()
