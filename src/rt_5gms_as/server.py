@@ -19,10 +19,11 @@ from .exceptions import ProblemException, NoProblemException
 from .context import Context
 from .schema_checks import content_hosting_configuration_min_items, content_hosting_configuration_value_problems, content_publishing_configuration_min_items, \
     content_publishing_configuration_value_problems, purge_form_problem
-from .proxy_factory import WebProxyError, WebProxyRegexTimeout
+from .proxy_factory import WebProxyError, WebProxyRegexTimeout, ReloadInProgress
 from .utils import encode_resource_id, MAX_ENCODED_RESOURCE_ID
 from typing import Tuple
 
+import asyncio
 import base64
 import binascii
 import regex
@@ -41,6 +42,8 @@ class M3Server:
         Constructor
         '''
         self.__context = None
+        # the (de)activations that the web proxy has not finished, by (kind, resource identifier): see __change_under_way
+        self.__changes = {}
 
     def setContext(self, context):
         '''
@@ -88,16 +91,59 @@ class M3Server:
             raise ProblemException(status_code=400, title='Bad Request', detail=problem, instance=request.url.path, invalid_params=[{'param': 'body', 'reason': problem}])
 
     @staticmethod
+    async def __reload_outcome(ctx, what):
+        '''Reload the web proxy and give the outcome of reloadAndWait (True, False, None or a ReloadInProgress); an exception is False'''
+        try:
+            return await ctx.webProxy().reloadAndWait()
+        except Exception as err:
+            ctx.appLog().error("The web proxy could not be reloaded for %s: %s", what, err)
+            return False
+
+    @staticmethod
     async def __reload(ctx, what):
         '''Reload the web proxy; True only when the new configuration is in use (clauses 4.5.2.5, 4.5.4.3, 4.5.4.5 and 4.5.4.7: success is returned only for a configuration that is applied)
 
         A reload that fails, that raises an exception or that is not finished in time counts as not applied.
         '''
-        try:
-            return await ctx.webProxy().reloadAndWait() is True
-        except Exception as err:
-            ctx.appLog().error("The web proxy could not be reloaded for %s: %s", what, err)
-            return False
+        return await M3Server.__reload_outcome(ctx, what) is True
+
+    def __state_in_use(self, kind, resource_id, stored):
+        '''The state that the web proxy serves: while a (de)activation is going on that is the one before it, otherwise the stored state'''
+        change = self.__changes.get((kind, resource_id))
+        return stored if change is None else change['previous']
+
+    def __forget_change(self, kind, resource_id):
+        change = self.__changes.pop((kind, resource_id), None)
+        if change is not None:
+            change['task'].cancel()
+
+    def __change_under_way(self, ctx, kind, resource_id, previous, outcome):
+        '''Keep a (de)activation that the web proxy has not finished and poll its end
+
+        The new configuration is in use for new connections, but connections of the old one are still going on (a ReloadInProgress): clauses 4.5.4.7
+        and 4.5.5.7 give 202 for it, and the state that is then polled (clauses 4.5.4.8 and 4.5.5.8) is the previous one until the old configuration is
+        gone or until the time activation_settle_timeout (60 s by default) has passed, after which the new state is the one reported.
+        '''
+        self.__forget_change(kind, resource_id)
+        timeout = float(ctx.getConfigVar('5gms_as', 'activation_settle_timeout', '60'))
+        change = {'previous': previous}
+
+        async def poll():
+            try:
+                gone = await outcome.settled(timeout)
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                ctx.appLog().error("The end of the reload for %s could not be observed: %s", resource_id, err)
+                gone = False
+            if self.__changes.get((kind, resource_id)) is change:
+                del self.__changes[(kind, resource_id)]
+                if gone:
+                    ctx.appLog().info("The web proxy serves %s in its new state only", resource_id)
+                else:
+                    ctx.appLog().warning("Connections of the previous configuration of the web proxy are still open after %s s: %s is reported in its new state", timeout, resource_id)
+        change['task'] = asyncio.ensure_future(poll())
+        self.__changes[(kind, resource_id)] = change
 
     @staticmethod
     def __valid_id(resource_id):
@@ -277,6 +323,7 @@ class M3Server:
         ctx.appLog().info("Deleting content hosting configuration %s..."%(afResourceId))
         wp = ctx.webProxy()
         ctx.deleteContentHostingConfiguration(afResourceId)
+        self.__forget_change('hosting', afResourceId)
         # the resource is destroyed from here on (a later request gets 410); a proxy that cannot follow is reported, and the
         # next reload brings it in line because its configuration is written from the stored state
         try:
@@ -299,14 +346,14 @@ class M3Server:
         await self.__no_body(request)
         if not ctx.haveContentHostingConfiguration(afResourceId):
             self.__gone_or_missing(request, ctx.wasContentHostingConfigurationDestroyed(afResourceId), 'Content Hosting Configuration')
-        return ctx.isContentHostingConfigurationActive(afResourceId)
+        return self.__state_in_use('hosting', afResourceId, ctx.isContentHostingConfigurationActive(afResourceId))
 
     async def modify_content_hosting_configuration_state(self, afResourceId, body, request=None):
         '''M3 Handler for "POST .../content-hosting-configurations/{afResourceId}/active" (clause 4.5.4.7)
 
-        The body is a single JSON boolean, true for active. The state changes at once (204, also when it is in the
-        requested state already). Clause 4.5.4.7 allows 202 for a change in progress, but the OpenAPI response table lists 204 only and
-        takes precedence (TS 26.512 annex C.1), so 202 is not used.
+        The body is a single JSON boolean, true for active. 204 when the web proxy uses the new state (also when it is in the requested state already),
+        202 with an empty body when the web proxy serves new connections in the new state but connections of the old configuration are still going on
+        (the state that is polled is the one in use until they are gone, see __change_under_way).
         410 if destroyed before, 404 if it never existed, 400 if the body is not a boolean, 415 if it is not application/json.
         '''
         ctx = self.__ready(request)
@@ -324,11 +371,19 @@ class M3Server:
             raise ProblemException(status_code=400, title='Bad Request', detail='The request body has to be a JSON boolean', instance=request.url.path)
         if ctx.setContentHostingConfigurationActive(afResourceId, desired):
             ctx.appLog().info("Content hosting configuration %s is now %s"%(afResourceId, 'active' if desired else 'inactive'))
-            if not await self.__reload(ctx, afResourceId):
+            outcome = await self.__reload_outcome(ctx, afResourceId)
+            if isinstance(outcome, ReloadInProgress):
+                self.__change_under_way(ctx, 'hosting', afResourceId, not desired, outcome)
+                raise NoProblemException(status_code=202, media_type='application/json')
+            if outcome is not True:
                 # the stored state follows what the proxy serves
                 ctx.setContentHostingConfigurationActive(afResourceId, not desired)
                 await self.__reload(ctx, afResourceId)
                 raise ProblemException(status_code=500, title='Internal Server Error', detail='The web proxy could not be reloaded', instance=request.url.path)
+            self.__forget_change('hosting', afResourceId)
+        elif ('hosting', afResourceId) in self.__changes:
+            # the web proxy is still changing to this state
+            raise NoProblemException(status_code=202, media_type='application/json')
         raise NoProblemException(status_code=204, media_type='application/json')
 
     async def purge_content_hosting_cache(self, afResourceId, pattern, value=None, request=None):
@@ -600,6 +655,7 @@ class M3Server:
         ctx.appLog().info("Deleting content publishing configuration %s..."%(afResourceId))
         wp = ctx.webProxy()
         ctx.deleteContentPublishingConfiguration(afResourceId)
+        self.__forget_change('publishing', afResourceId)
         # as for a Content Hosting Configuration: destroyed from here on, and a proxy that cannot follow is reported
         try:
             await wp.purgeContentPublishingAll(afResourceId)
@@ -621,14 +677,14 @@ class M3Server:
         await self.__no_body(request)
         if not ctx.haveContentPublishingConfiguration(afResourceId):
             self.__gone_or_missing(request, ctx.wasContentPublishingConfigurationDestroyed(afResourceId), 'Content Publishing Configuration')
-        return ctx.isContentPublishingConfigurationActive(afResourceId)
+        return self.__state_in_use('publishing', afResourceId, ctx.isContentPublishingConfigurationActive(afResourceId))
 
     async def modify_content_publishing_configuration_state(self, afResourceId, body, request=None):
         '''M3 Handler for "POST .../content-publishing-configurations/{afResourceId}/active" (clause 4.5.5.7)
 
-        The body is a single JSON boolean, true for active. The state changes at once (204, also when it is in the requested state already): the
-        answer is given when the web proxy uses the new state, so there is no change "in progress" to answer 202 for (the OpenAPI response table of
-        the operation lists 204 only and takes precedence, TS 26.512 annex C.1).
+        The body is a single JSON boolean, true for active. 204 when the web proxy uses the new state (also when it is in the requested state already),
+        202 with an empty body when the web proxy serves new connections in the new state but connections of the old configuration are still going on
+        (the state that is polled is the one in use until they are gone, see __change_under_way).
         410 if destroyed before, 404 if it never existed, 400 if the body is not a boolean, 415 if it is not application/json.
         '''
         ctx = self.__ready(request)
@@ -646,11 +702,19 @@ class M3Server:
             raise ProblemException(status_code=400, title='Bad Request', detail='The request body has to be a JSON boolean', instance=request.url.path)
         if ctx.setContentPublishingConfigurationActive(afResourceId, desired):
             ctx.appLog().info("Content publishing configuration %s is now %s"%(afResourceId, 'active' if desired else 'inactive'))
-            if not await self.__reload(ctx, afResourceId):
+            outcome = await self.__reload_outcome(ctx, afResourceId)
+            if isinstance(outcome, ReloadInProgress):
+                self.__change_under_way(ctx, 'publishing', afResourceId, not desired, outcome)
+                raise NoProblemException(status_code=202, media_type='application/json')
+            if outcome is not True:
                 # the stored state follows what the proxy serves
                 ctx.setContentPublishingConfigurationActive(afResourceId, not desired)
                 await self.__reload(ctx, afResourceId)
                 raise ProblemException(status_code=500, title='Internal Server Error', detail='The web proxy could not be reloaded', instance=request.url.path)
+            self.__forget_change('publishing', afResourceId)
+        elif ('publishing', afResourceId) in self.__changes:
+            # the web proxy is still changing to this state
+            raise NoProblemException(status_code=202, media_type='application/json')
         raise NoProblemException(status_code=204, media_type='application/json')
 
     async def purge_content_publishing_cache(self, afResourceId, pattern, value=None, request=None):

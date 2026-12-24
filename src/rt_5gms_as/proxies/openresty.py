@@ -43,7 +43,7 @@ import traceback
 from typing import Dict, Optional, Tuple, List, Any, Set
 from urllib.parse import urlparse, unquote
 
-from ..proxy_factory import WebProxyInterface, WebProxyRegexTimeout, add_web_proxy
+from ..proxy_factory import WebProxyInterface, WebProxyRegexTimeout, ReloadInProgress, add_web_proxy
 from ..utils import find_executable_on_path, traverse_directory_tree, encode_resource_id, decode_resource_id
 from ..context import Context, INGEST_PULL_PROTOCOLS, INGEST_LOW_LATENCY_PULL_PROTOCOL, INGEST_PUSH_INTERFACE_1, INGEST_PUSH_INTERFACE_2, CONTRIBUTION_PROTOCOL, EGEST_LOW_LATENCY_PULL_PROTOCOL
 from .. import m3d
@@ -1219,10 +1219,12 @@ class OpenRestyWebProxy(WebProxyInterface):
         '''Reload nginx and wait until all the worker processes of the old configuration have been replaced
 
         Returns True when the new configuration is in use for new connections, None if the reload failed and False
-        if the workers had not been replaced after _timeout_ seconds (the reload is still in progress, or nginx kept the
-        old configuration because it could not use the new one) or if the workers cannot be observed. The M3 operations
-        report success only for True. With no nginx process running nothing is in use: the configuration is written
-        when nginx is started, so that is True.
+        if no worker process of the new configuration had been started after _timeout_ seconds (nginx kept the old
+        configuration because it could not use the new one) or if the workers cannot be observed. If the workers of the
+        new configuration run but some of the old ones are still there after _timeout_ seconds (they serve connections that
+        were open at the reload and go when those are closed), the answer is a ReloadInProgress. The M3 operations
+        report success only for True; those that (de)activate a configuration answer 202 for a ReloadInProgress. With no
+        nginx process running nothing is in use: the configuration is written when nginx is started, so that is True.
         '''
         master = self.daemonPid()
         if master is None:
@@ -1239,7 +1241,25 @@ class OpenRestyWebProxy(WebProxyInterface):
             if now and not (now & before):
                 return True
             await asyncio.sleep(0.05)
+        now = self.__workerPids(master)
+        if now and not (now & before):
+            return True
+        if now and (now - before):
+            return ReloadInProgress(lambda wait: self.__oldWorkersGone(master, before, wait))
         return False
+
+    async def __oldWorkersGone(self, master: int, before: Set[int], timeout: float) -> bool:
+        '''Wait until none of the worker processes in _before_ is left, at most _timeout_ seconds; True when they are all gone'''
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            now = self.__workerPids(master)
+            if now is None or not (now & before):
+                # a master process that cannot be observed any more is gone with its workers
+                return True
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(0.05)
 
     async def purgeAll(self, provisioningSessionId: str) -> int:
         '''Purge all cache entries for the provisioning session and remove the objects that were pushed to it (TS 26.512 V19.3.0 clause 4.5.4.6)'''

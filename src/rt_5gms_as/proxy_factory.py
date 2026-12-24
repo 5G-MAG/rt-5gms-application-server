@@ -78,6 +78,23 @@ class WebProxyRegexTimeout(WebProxyError):
     '''A regular expression took longer than the configured time on one cache entry'''
     pass
 
+class ReloadInProgress(object):
+    '''The outcome of reloadAndWait when the web proxy serves new connections with the new configuration but the connections of the old one are still going on
+
+    It is not True: the configuration is not in use everywhere yet, and not False or None either: nothing has failed. The M3 operations that
+    (de)activate a configuration answer 202 for it (TS 26.512 clauses 4.5.4.7 and 4.5.5.7) and poll the end with settled().
+    '''
+    def __init__(self, settle: Callable[[float], Any]):
+        '''_settle_ is a coroutine function: given a time in seconds it returns True when the old configuration is not in use any more and False at the end of the time'''
+        self.__settle = settle
+
+    def __bool__(self) -> bool:
+        return False
+
+    async def settled(self, timeout: float) -> bool:
+        '''Wait until the old configuration is gone, at most _timeout_ seconds; True when it is gone'''
+        return await self.__settle(timeout)
+
 class WebProxyInterface(object):
     '''
     Base class for web proxy classes
