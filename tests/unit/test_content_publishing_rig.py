@@ -31,6 +31,16 @@ class ContributionAndEgestByPull(unittest.TestCase):
             status, headers, body = proxy.get(M2U, '/m2u/ps1/asset/seg1.m4s')
             self.assertEqual((status, body), (200, b'one'))
 
+    def test_the_egest_base_url_is_an_http_1_1_origin_endpoint_d9e2ad000d8f_397f1ec22bf7(self):
+        # clause 6.2.1.2: "The 5GMSu AS shall expose an HTTP/1.1-based origin endpoint" at reference points M2u and M10u for pull-based content egest
+        proxy = self.start()
+        self.assertEqual(proxy.send('PUT', M4U, '/m4u/ps1/asset/seg1.m4s', b'one')[0], 200)
+        conn = proxy.connection()
+        conn.request('GET', '/m2u/ps1/asset/seg1.m4s', headers={'Host': M2U})
+        response = conn.getresponse()
+        self.assertEqual((response.version, response.status, response.read()), (11, 200, b'one'))
+        conn.close()
+
     def egest(self, *caching):
         return dict(cpc_dict()['egestConfiguration'], cachingConfigurations=list(caching))
 

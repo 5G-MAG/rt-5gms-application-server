@@ -10,11 +10,13 @@ import os
 import tempfile
 import types
 import unittest
+from urllib.parse import urlparse
 
-from rt_5gms_as.app import M3_PATH_PREFIX
+from rt_5gms_as.app import M3_PATH_PREFIX, allowed_methods
 from rt_5gms_as.context import Context
 from rt_5gms_as.exceptions import NoProblemException, ProblemException
 from rt_5gms_as.openapi_5g.models.application_server_content_publishing_configuration import ApplicationServerContentPublishingConfiguration as CPC
+from rt_5gms_as.openapi_5g.apis.default_api import router
 from rt_5gms_as.server import M3Server
 
 from tests.unit.test_context import CONFIG
@@ -669,6 +671,105 @@ class ServiceChaining(RealisationBase):
         self.assertIn('location /m2u/down1/ {\n    alias %s/;' % objects, text.replace('\n  ', '\n'))
         self.assertIn('set $downstream_prefix_url "%s";' % DOWN_EGEST, text)
         self.assertIn('location /m2u/up1/ {', text)
+
+
+class TableOfOperations(Fixture):
+    '''97089b69cd5e: "Table 9.5.2-1 specifies the operations and the corresponding HTTP methods that are supported by this API" (clause 9.5.2, TS 26.512 V19.3.0)'''
+    COLLECTION = '/content-publishing-configurations'
+    # operation, sub-resource path, method, the handler of the AS
+    TABLE = (('Enumerate Content Publishing Configurations', '', 'GET', 'enumerate_content_publishing_configurations'),
+             ('Create Content Publishing Configuration', '/p1', 'POST', 'create_content_publishing_configuration'),
+             ('Update Content Publishing Configuration', '/p1', 'PUT', 'replace_content_publishing_configuration'),
+             ('Destroy Content Publishing Configuration', '/p1', 'DELETE', 'destroy_content_publishing_configuration'),
+             ('(De)activate Content Publishing Configuration', '/p1/active', 'POST', 'modify_content_publishing_configuration_state'),
+             ('Interrogate Content Publishing Configuration state', '/p1/active', 'GET', 'interrogate_content_publishing_configuration_state'),
+             ('Purge Content Publishing cache', '/p1/purge', 'POST', 'purge_content_publishing_cache'))
+
+    def test_each_operation_of_the_table_is_routed_by_its_method_to_its_handler_97089b69cd5e(self):
+        for operation, path, method, handler in self.TABLE:
+            with self.subTest(operation):
+                routes = [r for r in router.routes if method in r.methods and r.path_regex.match(self.COLLECTION + path)]
+                self.assertEqual([r.endpoint.__name__ for r in routes], [handler])
+                self.assertTrue(callable(getattr(M3Server, handler)))
+
+    def test_no_other_method_is_supported_on_the_paths_of_the_table_97089b69cd5e(self):
+        for path, methods in (('', {'GET'}), ('/p1', {'POST', 'PUT', 'DELETE'}), ('/p1/active', {'GET', 'POST'}), ('/p1/purge', {'POST'})):
+            with self.subTest(path):
+                self.assertEqual(set(allowed_methods(router, M3_PATH_PREFIX + self.COLLECTION + path)), methods)
+
+    def test_the_operations_of_the_table_configure_a_resource_in_order_97089b69cd5e(self):
+        # every operation does what the table says on a resource that is there: the answers are those of clauses 4.5.5.2 to 4.5.5.9
+        path = lambda sub: self.COLLECTION + sub
+        self.assertEqual(self.outcome(self.server.enumerate_content_publishing_configurations, request=request(self.COLLECTION, None)), (200, []))
+        self.assertEqual(self.create('p1'), 201)
+        self.assertEqual(self.outcome(self.server.enumerate_content_publishing_configurations, request=request(self.COLLECTION, None)), (200, ['p1']))
+        self.assertEqual(self.outcome(self.server.replace_content_publishing_configuration, 'p1', cpc(name='changed'), request=request(path('/p1')))[0], 200)
+        self.assertEqual(self.outcome(self.server.modify_content_publishing_configuration_state, 'p1', False, request=request(path('/p1/active'), payload=False))[0], 204)
+        self.assertEqual(self.outcome(self.server.interrogate_content_publishing_configuration_state, 'p1', request=request(path('/p1/active'), None)), (200, False))
+        self.assertEqual(self.outcome(self.server.purge_content_publishing_cache, 'p1', '.*', request=request(path('/p1/purge'), 'application/x-www-form-urlencoded', raw_body=b'pattern=.*'))[0], 204)
+        self.assertEqual(self.outcome(self.server.destroy_content_publishing_configuration, 'p1', request=request(path('/p1'), None))[0], 204)
+        self.assertEqual(self.outcome(self.server.enumerate_content_publishing_configurations, request=request(self.COLLECTION, None)), (200, []))
+
+
+class AsReady(Fixture):
+    '''7afdb2d299d8: "3. 5GMSu AS ready: The 5GMSu AS confirms the correct configuration and informs the 5GMSu AF that it is ready to receive and process media as requested."
+    (clause 7.3 of TS 26.501 V19.4.0, step 3 of the media processing procedure for uplink media streaming)'''
+    def test_the_as_confirms_by_the_answer_of_the_create_when_the_web_proxy_has_taken_the_configuration_7afdb2d299d8(self):
+        status, answer = self.outcome(self.server.create_content_publishing_configuration, 'p1', cpc(), request=request('/content-publishing-configurations/p1'))
+        self.assertEqual(status, 201)
+        # the confirmation is given after the web proxy was told to use the configuration, and it is the AF that is told (the Location is that of the resource)
+        self.assertEqual(self.proxy.reloads, 1)
+        self.assertIn('Location', answer.headers)
+
+    def test_a_configuration_that_the_web_proxy_cannot_use_is_not_confirmed_7afdb2d299d8(self):
+        for result in (None, False):
+            with self.subTest(result=result):
+                self.ctx.setWebProxy(PublishingProxy((result,)))
+                self.assertEqual(self.create('p1'), 500)
+                self.assertFalse(self.ctx.haveContentPublishingConfiguration('p1'))
+
+
+class PullEgestOrigin(RealisationBase):
+    '''d9e2ad000d8f and 397f1ec22bf7: "The 5GMSu AS shall expose an HTTP/1.1-based origin endpoint to the 5GMSu Application Provider at reference point M2u" and
+    "The 5GMSu AS shall expose an HTTP/1.1-based origin endpoint at reference point M10u" (clause 6.2.1.2 of TS 26.512 V19.3.0, pull-based content egest from the 5GMSu AS).
+    The egest baseURL of a configuration with pull-based egest is that endpoint, served by the web proxy, which speaks HTTP/1.1 on every port it listens on: the
+    configuration of the AS never switches it off (no HTTP/2-only or QUIC-only listener); the request over HTTP/1.1 is in test_content_publishing_rig.py.'''
+    def egest_server(self, servers, host):
+        return [server for server in servers.values() if host in server.hostnames][0]
+
+    def check_origin(self, host, location):
+        servers, text = self.realise()
+        server = self.egest_server(servers, host)
+        block = asyncio.run(server.config(0))
+        # a plain listener: nginx answers HTTP/1.1 on it
+        self.assertIn('listen %d;' % server.port, block)
+        self.assertNotIn('http2', block)
+        self.assertNotIn('quic', block)
+        self.assertIn('location %s {' % location, block)
+        self.assertIn('alias', block)
+
+    def test_the_egest_base_url_is_an_http_1_1_origin_endpoint_for_the_application_provider_at_m2u_d9e2ad000d8f(self):
+        self.assertEqual(self.create('p1'), 201)
+        self.check_origin('as.example.net', '/m2u/ps1/')
+
+    def test_the_egest_base_url_is_an_http_1_1_origin_endpoint_for_an_upstream_as_at_m10u_397f1ec22bf7(self):
+        # the egest of a downstream AS whose objects the upstream AS pulls (TS 26.510 V19.2.0 clause 5.2.9.2): the same endpoint, at M10u
+        down_contribution = {'contributionId': 'd1', 'mode': 'PUSH', 'canonicalDomainName': 'down.example.net', 'baseURL': 'http://down.example.net/m4u/down1/'}
+        down_egest = {'mode': 'PULL', 'protocol': PULL_EGEST, 'baseURL': DOWN_EGEST}
+        self.assertEqual(self.create('down', contributionConfigurations=[down_contribution], egestConfiguration=down_egest), 201)
+        self.assertEqual(self.create('up', **pulling()), 201)
+        self.check_origin(urlparse(DOWN_EGEST).hostname, urlparse(DOWN_EGEST).path)
+
+
+class InterfaceTwoEgest(Fixture):
+    '''ceb17c751531: "NOTE 2: A 5GMSu AS implementation that advertises support for the egest of content at reference point M2u or M10u using interface 2 of the
+    DASH-IF Live Media Ingest specification [3] is required to produce a suitable DASH presentation manifest." (clause 8.6 of TS 26.512 V19.3.0)
+    This AS produces no manifest (no packager) and so it does not claim the egest by interface 2: it refuses the configuration (the Media AF lists no
+    egest protocol among the content protocols it advertises). The condition of the NOTE is not met.'''
+    def test_the_as_does_not_claim_the_egest_by_interface_2_ceb17c751531(self):
+        self.assertEqual(self.create('p1', egestConfiguration={'mode': 'PUSH', 'protocol': IF2, 'baseURL': 'http://ap.example.net/in/up1/'}), 500)
+        self.assertFalse(self.ctx.haveContentPublishingConfiguration('p1'))
+        self.assertFalse(self.ctx.wasContentPublishingConfigurationDestroyed('p1'))
 
 
 if __name__ == '__main__':
