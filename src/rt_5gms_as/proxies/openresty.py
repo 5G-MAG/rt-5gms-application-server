@@ -1247,6 +1247,52 @@ class OpenRestyWebProxy(WebProxyInterface):
         shutil.rmtree(os.path.join(self._context.ingestDir(), encode_resource_id(provisioningSessionId)), ignore_errors=True)
         return purged
 
+    async def purgeUsingRegex(self, provisioningSessionId: str, re: str) -> int:
+        '''Purge the cache entries of the Content Hosting Configuration that match the regular expression, and the pushed objects that match it
+
+        An object that was pushed at M2d (TS 26.512 V19.3.0 clause 8.3) is available at M4d until it is purged or replaced, so a purge removes the ones whose
+        M4d request path matches (TS 26.510 V19.2.0 clause 5.2.8.6), and a request for one of them is answered with 404 until it is pushed again.
+        Returns the number of cache entries and pushed objects purged.
+        '''
+        purged = await super().purgeUsingRegex(provisioningSessionId, re)
+        return purged + self.__purgePushedObjects(provisioningSessionId, re)
+
+    def __purgePushedObjects(self, provisioningSessionId: str, pattern: str) -> int:
+        '''Remove the objects pushed to the distribution configurations of a Content Hosting Configuration whose M4d request path matches the expression
+
+        The path is that of the M4d request URL, the path of the distribution baseURL and the path of the object below its directory (the mapped path),
+        searched for in the same way as in the cache keys. Returns the number of objects removed; the expression is compiled before anything is removed.
+        '''
+        chc = self._context.findContentHostingConfigurationByProvisioningSession(provisioningSessionId)
+        if chc is None or not Context.isPushIngest(chc):
+            return 0
+        comp_regex = regex.compile(pattern)
+        timeout = float(self._context.getConfigVar('5gms_as', 'purge_regex_timeout', '1.0'))
+        chc_dir = os.path.join(self._context.ingestDir(), encode_resource_id(provisioningSessionId))
+        matching = []
+        for dc in chc.distribution_configurations:
+            if dc.mode == 'PUSH':
+                continue
+            path_prefix = unquote(urlparse(str(dc.base_url)).path or '/')
+            if not path_prefix.startswith('/'):
+                path_prefix = '/' + path_prefix
+            if not path_prefix.endswith('/'):
+                path_prefix += '/'
+            dist_dir = os.path.join(chc_dir, 'dist-' + encode_resource_id(dc.distribution_id))
+            for dirpath, _dirnames, filenames in os.walk(dist_dir):
+                for filename in filenames:
+                    object_path = os.path.join(dirpath, filename)
+                    request_path = path_prefix + os.path.relpath(object_path, dist_dir).replace(os.sep, '/')
+                    try:
+                        found = comp_regex.search(request_path, timeout=timeout) is not None
+                    except TimeoutError:
+                        raise WebProxyRegexTimeout('The regular expression took longer than %s s on one pushed object' % timeout)
+                    if found:
+                        matching.append(object_path)
+        for object_path in matching:
+            os.remove(object_path)
+        return len(matching)
+
     async def purgeContentPublishing(self, resourceId: str, pattern: str) -> int:
         '''Purge the media resources of a Content Publishing Configuration whose URL matches the regular expression (TS 26.512 V19.3.0 clause 4.5.5.9)
 

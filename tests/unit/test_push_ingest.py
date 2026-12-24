@@ -139,12 +139,16 @@ class PushIngest(unittest.TestCase):
         self.assertEqual(self.push('a/seg.cmfv', method='DELETE')[0], 200)
         self.assertEqual(self.distributed('a/seg.cmfv')[0], 404)
 
-    def test_a_purge_does_not_delete_the_objects_that_were_pushed(self):
-        # implementation choice, text silent (4.5.4.9 invalidates cached resources, a pushed object is the store of the ingest), see AS audit O-32
+    def test_a_purge_removes_the_pushed_objects_that_match_until_they_are_pushed_again_c8314e340d6f(self):
+        # TS 26.510 clause 5.2.8.6: a request at M4 for purged content of push-based ingest is answered with 404 until the object is published again
         self.start()
-        self.push('a/seg.cmfv', b'kept')
-        self.assertEqual(asyncio.run(OpenRestyWebProxy(self.proxy.context).purgeUsingRegex('c1', '.*')), 0)
-        self.assertEqual(self.distributed('a/seg.cmfv')[2], b'kept')
+        self.push('a/seg.cmfv', b'old')
+        self.push('a/seg.mpd', b'manifest')
+        self.assertEqual(asyncio.run(OpenRestyWebProxy(self.proxy.context).purgeUsingRegex('c1', r'\.cmfv$')), 1)
+        self.assertEqual(self.distributed('a/seg.cmfv')[0], 404)
+        self.assertEqual(self.distributed('a/seg.mpd')[2], b'manifest')
+        self.push('a/seg.cmfv', b'new')
+        self.assertEqual(self.distributed('a/seg.cmfv')[2], b'new')
 
     def test_the_mime_type_follows_the_extension_of_table_6(self):
         self.start()
