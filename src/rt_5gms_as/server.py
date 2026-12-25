@@ -17,6 +17,7 @@
 from fastapi import Request
 from .exceptions import ProblemException, NoProblemException
 from .context import Context
+from . import contentprocessing
 from .schema_checks import content_hosting_configuration_min_items, content_hosting_configuration_value_problems, content_publishing_configuration_min_items, \
     content_publishing_configuration_value_problems, purge_form_problem
 from .proxy_factory import WebProxyError, WebProxyRegexTimeout, ReloadInProgress
@@ -500,6 +501,12 @@ class M3Server:
         body = await request.body()
         if len(body) == 0:
             raise ProblemException(status_code=400, title='Bad Request', detail='The request body is missing', instance=request.url.path, invalid_params=[{'param': 'body', 'reason': 'empty'}])
+        if contentprocessing.is_processing_type(media_type):
+            # implementation choice (the specification is silent): a template of the format that this AS processes content with has to be one
+            try:
+                contentprocessing.parse(body)
+            except contentprocessing.TemplateError as err:
+                raise ProblemException(status_code=400, title='Bad Request', detail=str(err), instance=request.url.path, invalid_params=[{'param': 'body', 'reason': str(err)}])
         return body, media_type
 
     async def enumerate_content_preparation_templates(self, request=None):
@@ -540,6 +547,9 @@ class M3Server:
         ctx.appLog().info("Updating content preparation template %s..."%afResourceId)
         if not store.put(afResourceId, payload, media_type):
             raise NoProblemException(status_code=204, media_type='application/json')
+        # a distribution that refers to the template is served with the new processing from the reload of the web proxy
+        if ctx.isContentPreparationTemplateInUse(afResourceId) and not await self.__reload(ctx, 'Content Preparation Template %s' % afResourceId):
+            raise ProblemException(status_code=500, title='Internal Server Error', detail='The web proxy cannot apply the Content Preparation Template', instance=request.url.path)
         raise NoProblemException(status_code=200, media_type='application/json')
 
     async def destroy_content_preparation_template(self, afResourceId, request=None):

@@ -86,6 +86,8 @@ class OpenRestyLocationConfig(object):
         self.url_signature: Optional[Dict[str, Any]] = None
         self.geo_fencing: Optional[Dict[str, Any]] = None
         self.cors_aliases: List[str] = []
+        # the processing of the manifests that the Content Preparation Template of the distribution configuration describes (contentprocessing.py)
+        self.processing: Optional[Dict[str, Any]] = None
 
         # Ensure prefix URLs end with a '/'
         if self.path_prefix[0] != '/':
@@ -150,6 +152,8 @@ class OpenRestyLocationConfig(object):
             return False
         if self.cmcd != other.cmcd or self.client_certificate != other.client_certificate or self.server_name != other.server_name:
             return False
+        if self.processing != other.processing:
+            return False
         if self.downstream_prefix_url != other.downstream_prefix_url or self.downstream_query != other.downstream_query:
             return False
         if len(self.rewrite_rules) != len(other.rewrite_rules):
@@ -164,6 +168,25 @@ class OpenRestyLocationConfig(object):
 
     def __ne__(self, other: "OpenRestyLocationConfig") -> bool:
         return not self == other
+
+    def setProcessing(self, processing: Optional[Dict[str, Any]]) -> None:
+        '''The manifests that this location serves are processed as the Content Preparation Template says (see contentprocessing.py and contentprep.lua)'''
+        self.processing = processing
+
+    def _processing_cfg(self) -> str:
+        text = json.dumps(self.processing)
+        assert ']==]' not in text
+        return f'contentprep.cfg("{self.__session_token}:{self.path_prefix}:processing", [==[{text}]==])'
+
+    def _processing_header(self, prefix: str) -> str:
+        '''The line of the header filter of the location (nothing without a processing)'''
+        return f'{prefix}    contentprep.header_filter({self._processing_cfg()})\n' if self.processing is not None else ''
+
+    def _processing_body(self, prefix: str) -> str:
+        '''The body filter of the location (nothing without a processing)'''
+        if self.processing is None:
+            return ''
+        return f'{prefix}  body_filter_by_lua_block {{\n{prefix}    contentprep.body_filter({self._processing_cfg()})\n{prefix}  }}\n'
 
     def __lua_json(self) -> str:
         '''The configuration of the access rules of this location as a Lua long string'''
@@ -296,6 +319,9 @@ class OpenRestyLocationConfig(object):
         # CMCD data is for the collector of the AS and not for the origin (M2d): its request headers are not passed on
         for hdr in ('CMCD', 'CMCD-Request', 'CMCD-Object', 'CMCD-Status', 'CMCD-Session'):
             ret += f'{prefix}  proxy_set_header {hdr} "";\n'
+        if self.processing is not None:
+            # the text of a manifest cannot be read when the origin compresses it
+            ret += f'{prefix}  proxy_set_header Accept-Encoding "";\n'
         if self.server_name:
             ret += f'{prefix}  proxy_ssl_server_name on;\n'
         if self.client_certificate is not None:
@@ -316,6 +342,7 @@ class OpenRestyLocationConfig(object):
             ret += f'''{prefix}    local cfg = m4daccess.cfg("{self.__session_token}:{self.path_prefix}", {self.__lua_json()})
 {prefix}    m4daccess.cors(cfg.cors)
 '''
+        ret += self._processing_header(prefix)
         # with a query in the ingest baseURL: it is appended to the origin URL, except for a location that a redirect of the origin gave
         origin_prefix = map_query = proxy_query = ''
         forward_query = f'{prefix}    ngx.var.downstream_prefix_url = ngx.var.downstream_prefix_url..dynredir.suffix(query)\n'
@@ -358,7 +385,7 @@ class OpenRestyLocationConfig(object):
 {prefix}  }}
 ''' if self.cmcd else ''
         ret += f'''{prefix}  }}
-{prefix}  rewrite_by_lua_block {{
+{self._processing_body(prefix)}{prefix}  rewrite_by_lua_block {{
 {prefix}    local method = ngx.req.get_method()
 {prefix}    if {method_test} then
 {prefix}      ngx.header["Allow"] = "{allow_header}"
@@ -537,11 +564,13 @@ class OpenRestyPushLocationConfig(OpenRestyLocationConfig):
 {prefix}  header_filter_by_lua_block {{
 {prefix}    pushingest.response(pushingest.cfg("{self.session_token}:{self.path_prefix}:rules", {self.__lua_rules()}){meta_arguments})
 '''
+        ret += self._processing_header(prefix)
         if len(self.cors_aliases) > 0:
             ret += f'''{prefix}    local cfg = m4daccess.cfg("{self.session_token}:{self.path_prefix}", {self._access_json()})
 {prefix}    m4daccess.cors(cfg.cors)
 '''
         ret += f'{prefix}  }}\n'
+        ret += self._processing_body(prefix)
         if self.cmcd:
             ret += f'''{prefix}  log_by_lua_block {{
 {prefix}    -- the CMCD information of the request goes to the reporter of the AS (reference point M3d), if M3d is configured
@@ -989,6 +1018,8 @@ class OpenRestyWebProxy(WebProxyInterface):
                         for rr in dc.path_rewrite_rules:
                             if not locn.addRewriteRule(rr.request_path_pattern, rr.mapped_path):
                                 return False
+                # TS 26.512 V19.3.0 clause 4.2 and TS 26.501 V19.4.0 clause 5.2.5.1: the content is processed as the Content Preparation Template says
+                locn.setProcessing(self._context.contentProcessing(dc.content_preparation_template_id))
                 for cc in dc.caching_configurations or []:
                     if not locn.addCachingRule(cc.url_pattern_filter, cc.caching_directives.no_cache, cc.caching_directives.max_age, cc.caching_directives.status_code_filters):
                         return False

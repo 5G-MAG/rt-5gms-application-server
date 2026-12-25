@@ -37,6 +37,7 @@ import sys
 from typing import Optional
 
 from .templates import TemplateStore
+from . import contentprocessing
 from .utils import encode_resource_id, decode_resource_id
 
 from .openapi_5g.models.application_server_content_hosting_configuration import ApplicationServerContentHostingConfiguration as ContentHostingConfiguration
@@ -265,6 +266,19 @@ class Context(object):
         if self.__templates is None:
             self.__templates = TemplateStore(os.path.join(os.path.dirname(self.certificatesCacheDir().rstrip(os.sep)), 'templates'))
         return self.__templates
+
+    def contentProcessing(self, template_id):
+        '''The processing that a Content Preparation Template describes ({"replacements": [...]}, see contentprocessing.py), None if there is no template, or it has no such format'''
+        if template_id is None:
+            return None
+        found = self.contentPreparationTemplates().get(template_id)
+        if found is None or not contentprocessing.is_processing_type(found[1]):
+            return None
+        try:
+            return contentprocessing.parse(found[0])
+        except contentprocessing.TemplateError as err:
+            self.appLog().error('Content Preparation Template %s is not processed: %s', template_id, err)
+            return None
 
     def isContentPreparationTemplateInUse(self, template_id: str):
         '''True if a Content Hosting Configuration or a Content Publishing Configuration references the template'''

@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 
+from rt_5gms_as import contentprocessing
 from rt_5gms_as.exceptions import NoProblemException, ProblemException
 from rt_5gms_as.server import M3Server
 from tests.unit.test_context import CONFIG, chc, new_context
@@ -87,6 +88,22 @@ class Templates(unittest.TestCase):
         self.assertEqual(self.create('t1', body=b''), 400)
         self.assertEqual(self.create('t1', ct=''), 201)
         self.assertEqual(self.ctx.contentPreparationTemplates().get('t1'), (b'{"v":1}', 'application/octet-stream'))
+
+    def test_dd23d9163cc2_a_template_of_the_processing_format_has_to_be_one(self):
+        # implementation choice (the specification is silent, see contentprocessing.py): the format that this AS processes content with is checked
+        good = b'{"replacements": [{"find": "a", "replace": "b"}]}'
+        self.assertEqual(self.create('t1', b'{"replacements": 5}', contentprocessing.MEDIA_TYPE), 400)
+        self.assertEqual(self.create('t1', b'not json', contentprocessing.MEDIA_TYPE + '; charset=utf-8'), 400)
+        self.assertFalse(self.ctx.contentPreparationTemplates().have('t1'))
+        self.assertEqual(self.create('t1', good, contentprocessing.MEDIA_TYPE), 201)
+        self.assertEqual(self.replace('t1', b'{"x": 1}', contentprocessing.MEDIA_TYPE), 400)
+        self.assertEqual(self.ctx.contentPreparationTemplates().get('t1'), (good, contentprocessing.MEDIA_TYPE))
+        self.assertEqual(self.ctx.contentProcessing('t1'), {'replacements': [['a', 'b']]})
+        # any other media type is only stored
+        self.assertEqual(self.create('t2', b'not json', 'application/json'), 201)
+        self.assertIsNone(self.ctx.contentProcessing('t2'))
+        self.assertIsNone(self.ctx.contentProcessing('none'))
+        self.assertIsNone(self.ctx.contentProcessing(None))
 
     def test_destroyed_template_is_remembered_after_a_restart(self):
         self.assertEqual(self.create('t1'), 201)
