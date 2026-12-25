@@ -28,6 +28,7 @@ import configparser
 import io
 import json
 import logging
+import ipaddress
 import os
 import os.path
 import re
@@ -381,6 +382,21 @@ class Context(object):
         '''
         self.__mbs_delivery.pop(provisioning_session_id, None)
         return self.__delContentHostingConfiguration(provisioning_session_id)
+
+    def mbstfAddresses(self):
+        '''The addresses of the MBSTF as networks in the CIDR form (option mbstf_addresses, comma separated addresses or prefixes): the only sources that a
+        distribution configuration in MODE_EXCLUSIVE of a service that is provisioned in the MBSF is served to; empty without the option. A value that is
+        not an address or a prefix is left out and logged.'''
+        networks = []
+        for item in (self.getConfigVar('5gms_as', 'mbstf_addresses', '') or '').split(','):
+            item = item.strip()
+            if not item:
+                continue
+            try:
+                networks.append(str(ipaddress.ip_network(item, strict=False)))
+            except ValueError:
+                self.appLog().error('The option mbstf_addresses has [%s], which is not an address or a prefix', item)
+        return networks
 
     def mbsDelivery(self, provisioning_session_id: str):
         '''The direction of the Media AF for the delivery via MBS of the distribution configurations of a Content Hosting Configuration, by distribution

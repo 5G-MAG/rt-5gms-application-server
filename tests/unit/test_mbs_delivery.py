@@ -141,13 +141,19 @@ class WebProxyConfiguration(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
+        self.use(None)
+
+    def use(self, addresses):
+        """The context of an AS whose option mbstf_addresses is the given text (none if None)"""
         config = os.path.join(self.dir.name, 'as.conf')
         with open(config, 'w') as fh:
-            fh.write(CONFIG.format(d=self.dir.name, port=18080, extra=''))
+            fh.write(CONFIG.format(d=self.dir.name, port=18080, extra='' if addresses is None else 'mbstf_addresses = %s' % addresses))
         self.ctx = Context(config)
         self.ctx.setAppLog(logging.getLogger('test'))
 
-    def written(self, body):
+    def written(self, body, addresses=None):
+        if addresses is not None:
+            self.use(addresses)
         self.ctx.addContentHostingConfiguration('c1', CHC.model_validate(body))
         self.ctx.setMbsDelivery('c1', mbs_delivery.parse(body))
         real = os.path.isfile
@@ -184,6 +190,31 @@ class WebProxyConfiguration(unittest.TestCase):
         self.assertEqual(mbs_delivery.processing(STATE, 'MODE_HYBRID', 'http://as.example.net/m4d/ps1/')['exclusive'], False)
         self.assertIsNone(mbs_delivery.processing({'state': 'REMOVED'}, 'MODE_HYBRID', 'http://as.example.net/m4d/ps1/'))
         self.assertIsNone(mbs_delivery.processing(None, 'MODE_HYBRID', 'http://as.example.net/m4d/ps1/'))
+
+    def test_88ef1add86dd_an_exclusive_distribution_in_mbs_delivery_is_served_to_the_mbstf_only(self):
+        # TS 26.510 table 8.8.3.3-1 takes the content of MODE_EXCLUSIVE away from M4; the MBSTF still ingests it from the AS, so the location answers the
+        # addresses of the MBSTF (the option mbstf_addresses) and nobody else
+        text = self.written(document('MODE_EXCLUSIVE', STATE), '192.0.2.0/24, 2001:db8::1')
+        location = text[text.index('location /m4d/ps1/'):]
+        self.assertIn('allow 192.0.2.0/24;', location)
+        self.assertIn('allow 2001:db8::1/128;', location)
+        self.assertLess(location.index('allow 192.0.2.0/24;'), location.index('deny all;'))
+        self.assertIn('"exclusive": true', location)
+
+    def test_88ef1add86dd_an_exclusive_distribution_stays_unavailable_without_the_addresses_of_the_mbstf_or_the_service(self):
+        for delivery, addresses in ((STATE, None), (STATE, ''), ({'state': 'REMOVED'}, '192.0.2.1'), (None, '192.0.2.1')):
+            with self.subTest(delivery=delivery, addresses=addresses):
+                self.assertNotIn('location /m4d/ps1/', self.written(document('MODE_EXCLUSIVE', delivery), addresses))
+
+    def test_88ef1add86dd_a_hybrid_distribution_is_served_to_everybody(self):
+        self.assertNotIn('deny all;', self.written(document('MODE_HYBRID', STATE), '192.0.2.1'))
+
+    def test_88ef1add86dd_the_addresses_of_the_mbstf_are_read_from_the_option(self):
+        for value, expected in (('192.0.2.1', ['192.0.2.1/32']), (' 192.0.2.0/24 , 2001:db8::/32', ['192.0.2.0/24', '2001:db8::/32']), ('', []),
+                                ('192.0.2.1, nonsense', ['192.0.2.1/32'])):
+            with self.subTest(value=value):
+                self.use(value)
+                self.assertEqual(self.ctx.mbstfAddresses(), expected)
 
     def test_bdde0e65e210_an_ingest_endpoint_of_the_mbstf_receives_the_objects_that_the_as_has_received_by_push(self):
         body = document(delivery=dict(STATE, ingestUrl='https://mbstf.example/base/tmgi1/'), ingest=PUSH)

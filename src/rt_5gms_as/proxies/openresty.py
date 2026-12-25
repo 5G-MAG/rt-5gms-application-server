@@ -88,6 +88,8 @@ class OpenRestyLocationConfig(object):
         self.cors_aliases: List[str] = []
         # the processing of the manifests that the Content Preparation Template of the distribution configuration describes (contentprocessing.py)
         self.processing: Optional[Dict[str, Any]] = None
+        # the only sources (networks in the CIDR form) that the location answers, None for any
+        self.allowed_sources: Optional[List[str]] = None
 
         # Ensure prefix URLs end with a '/'
         if self.path_prefix[0] != '/':
@@ -152,7 +154,7 @@ class OpenRestyLocationConfig(object):
             return False
         if self.cmcd != other.cmcd or self.client_certificate != other.client_certificate or self.server_name != other.server_name:
             return False
-        if self.processing != other.processing:
+        if self.processing != other.processing or self.allowed_sources != other.allowed_sources:
             return False
         if self.downstream_prefix_url != other.downstream_prefix_url or self.downstream_query != other.downstream_query:
             return False
@@ -168,6 +170,10 @@ class OpenRestyLocationConfig(object):
 
     def __ne__(self, other: "OpenRestyLocationConfig") -> bool:
         return not self == other
+
+    def setAllowedSources(self, sources: Optional[List[str]]) -> None:
+        '''The location answers only the requests from these networks (the CIDR form) and refuses the others'''
+        self.allowed_sources = sources
 
     def setProcessing(self, processing: Optional[Dict[str, Any]]) -> None:
         '''The manifests that this location serves are processed as the Content Preparation Template says (see contentprocessing.py and contentprep.lua)'''
@@ -270,6 +276,8 @@ class OpenRestyLocationConfig(object):
     def _access_phase(self, prefix: str) -> str:
         '''The access phase of the location: the CORS preflight of the domain name alias, the URL signature and the geofence (clauses 7.6.4.5 and 7.6.4.6)'''
         ret = ''
+        if self.allowed_sources:
+            ret += ''.join(f'{prefix}  allow {source};\n' for source in self.allowed_sources) + f'{prefix}  deny all;\n'
         if self.url_signature is not None or self.geo_fencing is not None or len(self.cors_aliases) > 0:
             ret += f'''{prefix}  access_by_lua_block {{
 {prefix}    local cfg = m4daccess.cfg("{self.__session_token}:{self.path_prefix}", {self.__lua_json()})
@@ -967,8 +975,15 @@ class OpenRestyWebProxy(WebProxyInterface):
                 self._makeIngestDirectory(self._context.ingestDir(), worker, token)
             for dc in i.distribution_configurations:
                 # TS 26.510 V19.2.0 table 8.8.3.3-1: content distributed exclusively via a supplementary network is not available at M4
+                # implementation choice (the specification is silent how the MBSTF ingests it then): a distribution of an MBS User Service that exists in the MBSF
+                # is served to the addresses of the MBSTF (option mbstf_addresses) and to nobody else
+                mbstf_only = []
                 if any(n.distribution_mode == 'MODE_EXCLUSIVE' for n in dc.supplementary_distribution_networks or []):
-                    continue
+                    delivery = self._context.mbsDelivery(provisioning_session_id).get(dc.distribution_id, {})
+                    if delivery.get('state') == 'PROVISIONED' and all(n.distribution_network_type == mbs_delivery.MBS for n in dc.supplementary_distribution_networks):
+                        mbstf_only = self._context.mbstfAddresses()
+                    if not mbstf_only:
+                        continue
                 if dc.mode == 'PUSH':
                     # TS 26.510 table 8.8.3.1-1: no service location; this AS pushes every object to the downstream AS at the baseURL, by the mapped path
                     push_rules = OpenRestyLocationConfig(self._context, ingest.path_prefix, '', provisioning_session_id)
@@ -1030,6 +1045,8 @@ class OpenRestyWebProxy(WebProxyInterface):
                 if mbs is not None:
                     processing = dict(processing or {'replacements': []}, mbs=mbs)
                 locn.setProcessing(processing)
+                if mbstf_only:
+                    locn.setAllowedSources(mbstf_only)
                 for cc in dc.caching_configurations or []:
                     if not locn.addCachingRule(cc.url_pattern_filter, cc.caching_directives.no_cache, cc.caching_directives.max_age, cc.caching_directives.status_code_filters):
                         return False
