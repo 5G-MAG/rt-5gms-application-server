@@ -895,6 +895,30 @@ class Context(object):
             return True
         return False
 
+    def publishingProcessing(self, cpc):
+        '''The processing that the Content Preparation Templates of the contribution configurations of a Content Publishing Configuration describe, None if there is none
+
+        TS 26.512 clauses 8.5 and 8.6 ask for the processing of the contributed media segments according to the Content Preparation Template(s) of the
+        Content Publishing Configuration, if any, before they are made available at M2u or M10u. implementation choice (the specification is silent): the media segments of all contributions are kept in one store and published below one egest
+        baseURL, so the templates of the contribution configurations are applied together, each template once, in the order of the contribution configurations
+        (the replacements one after the other; the first licenseUrl is the one that is embedded), to the manifests that the egest publishes (see contentprocessing.py).
+        '''
+        merged = None
+        seen = set()
+        for contribution, _ in self.publishingContributions(cpc):
+            template_id = contribution.content_preparation_template_id
+            if template_id is None or template_id in seen:
+                continue
+            seen.add(template_id)
+            processing = self.contentProcessing(template_id)
+            if processing is None:
+                continue
+            merged = merged if merged is not None else {'replacements': []}
+            merged['replacements'] = merged['replacements'] + processing['replacements']
+            if 'licenseUrl' in processing and 'licenseUrl' not in merged:
+                merged['licenseUrl'] = processing['licenseUrl']
+        return merged
+
     @classmethod
     def publishingContributions(cls, cpc):
         '''The contribution configurations of a Content Publishing Configuration with their mode (default PUSH, TS 26.510 V19.2.0 table 8.9.3.1-1) as pairs'''

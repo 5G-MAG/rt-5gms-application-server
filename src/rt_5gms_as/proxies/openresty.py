@@ -633,17 +633,22 @@ class OpenRestyPushIngestConfig(object):
             entry['meta'] = meta
         self.distributions.append(entry)
 
-    def addPushDistribution(self, url: str, rules: List[Tuple[str, str]], method: Optional[str] = None, certificate: Optional[str] = None) -> None:
+    def addPushDistribution(self, url: str, rules: List[Tuple[str, str]], method: Optional[str] = None, certificate: Optional[str] = None,
+                            processing: Optional[Dict[str, Any]] = None) -> None:
         '''A distribution configuration of mode PUSH: every object is sent on to the downstream AS at this baseURL (TS 26.510 table 8.8.3.1-1)
 
         The method of the request is POST unless a method is given (the content egest of an uplink publishing configuration uses PUT). The file of a certificate
-        with its private key is the client certificate that the TLS handshake with the downstream AS presents (a baseURL that uses https).
+        with its private key is the client certificate that the TLS handshake with the downstream AS presents (a baseURL that uses https). The processing is
+        that of the Content Preparation Template(s) (contentprocessing.py): a manifest is sent on as the processing makes it, the other objects as they are.
         '''
         entry: Dict[str, Any] = {'url': url if url.endswith('/') else url + '/', 'rules': [[a, b] for (a, b) in rules]}
         if method is not None:
             entry['method'] = method
         if certificate is not None:
             entry['cert'] = certificate
+        if processing is not None:
+            # the manifests are processed before they are sent on (see contentprocessing.py and pushingest.processed_body)
+            entry['processing'] = processing
         self.distributions.append(entry)
 
     def status_maps(self) -> Dict[str, str]:
@@ -1111,6 +1116,8 @@ class OpenRestyWebProxy(WebProxyInterface):
             egest = cpc.egest_configuration
             egest_url = urlparse(str(egest.base_url))
             contributions = Context.publishingContributions(cpc)
+            # TS 26.512 clauses 8.5 and 8.6: the contributed media segments are processed as the Content Preparation Template(s) say before they are published
+            processing = ctx.publishingProcessing(cpc)
             store = os.path.join(ctx.publishingDir(), name)
             objects = os.path.join(store, 'objects')
             meta = os.path.join(store, 'meta')
@@ -1124,6 +1131,7 @@ class OpenRestyWebProxy(WebProxyInterface):
                 locn = OpenRestyLocationConfig(ctx, unquote(egest_url.path or '/'), str(contribution.base_url), resource_id,
                                                low_latency=egest.protocol == EGEST_LOW_LATENCY_PULL_PROTOCOL, token=token, cmcd=False,
                                                client_certificate=certificate_filename if base.scheme == 'https' else None, server_name=base.scheme == 'https')
+                locn.setProcessing(processing)
                 for cc in egest.caching_configurations or []:
                     if not locn.addCachingRule(cc.url_pattern_filter, cc.caching_directives.no_cache, cc.caching_directives.max_age, cc.caching_directives.status_code_filters):
                         return False
@@ -1137,6 +1145,7 @@ class OpenRestyWebProxy(WebProxyInterface):
                 self._makeIngestDirectory(ctx.publishingDir(), worker, name, 'objects')
                 self._makeIngestDirectory(ctx.publishingDir(), worker, name, 'meta')
                 locn = OpenRestyPushLocationConfig(ctx, unquote(egest_url.path or '/'), resource_id, objects, token=token, cmcd=False, meta_dir=meta)
+                locn.setProcessing(processing)
                 for cc in egest.caching_configurations or []:
                     if not locn.addCachingRule(cc.url_pattern_filter, cc.caching_directives.no_cache, cc.caching_directives.max_age, cc.caching_directives.status_code_filters):
                         return False
@@ -1167,7 +1176,7 @@ class OpenRestyWebProxy(WebProxyInterface):
                     if contributed is not None and published is not None and contributed.relative_path != published.relative_path:
                         rules.append(('^' + regex.escape(ingest.path_prefix + unquote(contributed.relative_path)) + '$',
                                       (ingest.path_prefix + unquote(published.relative_path)).replace('$', '$$')))
-                    ingest.addPushDistribution(str(egest.base_url), rules, 'PUT')
+                    ingest.addPushDistribution(str(egest.base_url), rules, 'PUT', processing=processing)
                 server_configs[key].addLocation(ingest)
         return True
 

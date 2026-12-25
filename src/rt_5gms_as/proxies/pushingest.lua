@@ -325,6 +325,16 @@ end
 -- distribution baseURL and the mapped path (DASH-IF clauses 5.1, 5.2 and 6.2: User-Agent, one object in each request, the MIME type of table 6). It is
 -- sent after the response to the source, from a copy (a hard link) of the body. For a baseURL that uses https the certificate of the distribution (with its
 -- private key, in one file) is presented to the downstream AS as the client certificate.
+-- The body that is sent on: the manifests are processed as the Content Preparation Template(s) of the distribution say (TS 26.512 clause 8.6: the
+-- contributed media segments are processed according to them before they are published at M2u or M10u), every other object is not
+function pushingest.processed_body(processing, ctype, body)
+    local contentprep = require "contentprep"
+    if processing == nil or not contentprep.is_manifest(ctype) then
+        return body
+    end
+    return contentprep.process(processing, ctype, body)
+end
+
 local function push_downstream(premature, job)
     if premature then return end
     local fh = io.open(job.file, "rb")
@@ -334,12 +344,18 @@ local function push_downstream(premature, job)
     end
     local size = fh:seek("end")
     fh:seek("set", 0)
+    local processed = nil
+    if job.processing then
+        processed = pushingest.processed_body(job.processing, job.ctype, fh:read("*a"))
+        fh:seek("set", 0)
+        size = #processed
+    end
     local httpc = require("resty.http").new()
     -- clause 5.3: a timeout in the order of a segment duration (1 to 6 seconds) for establishing the connection
     httpc:set_timeouts(6000, 60000, 60000)
     local params = {
         method = job.method,
-        body = function() return fh:read(65536) end,
+        body = processed or function() return fh:read(65536) end,
         headers = {["Content-Length"] = tostring(size), ["Content-Type"] = job.ctype, ["User-Agent"] = "rt-5gms-as", ["DASH-IF-Ingest"] = "1.1"},
     }
     if job.url:sub(1, 8) == "https://" then
@@ -381,7 +397,7 @@ local function push_downstream(premature, job)
     end
 end
 
-local function push_downstream_later(cfg, src, base, msegs, method, cert)
+local function push_downstream_later(cfg, src, base, msegs, method, cert, processing)
     local copy = cfg.tmp .. "/p" .. unique()
     if C.link(src, copy) ~= 0 then
         ngx.log(ngx.ERR, "push distribution: no copy of the object (errno ", ffi.errno(), ")")
@@ -392,7 +408,7 @@ local function push_downstream_later(cfg, src, base, msegs, method, cert)
     local url = base .. table.concat(escaped, "/")
     local ext = url:match("%.([^./?]+)$")
     local ctype = (ext and content_types[ext:lower()]) or ngx.var.content_type or "application/octet-stream"
-    local ok, err = ngx.timer.at(0, push_downstream, {url = url, file = copy, ctype = ctype, method = method or "POST", cert = cert})
+    local ok, err = ngx.timer.at(0, push_downstream, {url = url, file = copy, ctype = ctype, method = method or "POST", cert = cert, processing = processing})
     if not ok then
         os.remove(copy)
         ngx.log(ngx.ERR, "push distribution: cannot start the transfer: ", err)
@@ -555,7 +571,7 @@ function pushingest.handle(cfg)
                 record_lifetime(d.meta, msegs, pushingest.lifetime(ngx.var.http_cache_control, ngx.var.http_expires, ngx.time()))
             end
         else
-            push_downstream_later(cfg, src, d.url, msegs, d.method, d.cert)
+            push_downstream_later(cfg, src, d.url, msegs, d.method, d.cert, d.processing)
         end
     end
     if status == 200 and rel:match("%.mpd$") and #segs >= 1 and cfg.check_init then
