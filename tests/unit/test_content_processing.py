@@ -77,6 +77,11 @@ class WebProxyConfiguration(unittest.TestCase):
         self.assertIn('proxy_set_header Accept-Encoding ""', text)
         self.assertIn('"replacements": [["a", "b"]]', text)
 
+    def test_f088993381c3_the_media_is_served_after_the_processing_of_the_manifest(self):
+        # the body filter gives the processed text as the response, a segment is not touched (see Replacement below): what the client gets is the processed media
+        text = self.text({'replacements': [['a', 'b']]})
+        self.assertLess(text.index('contentprep.header_filter('), text.index('contentprep.body_filter('))
+
     def test_6de01c3fa108_the_license_url_reaches_the_web_proxy(self):
         text = self.text({'replacements': [], 'licenseUrl': 'https://license.example/acquire'})
         self.assertIn('contentprep.body_filter(', text)
@@ -111,6 +116,10 @@ class Replacement(unittest.TestCase):
         for kind in ('video/mp4', 'video/iso.segment', 'application/octet-stream', 'text/html'):
             with self.subTest(kind=kind):
                 self.assertEqual(self.process([('a', 'b')], kind, 'aaa'), 'aaa')
+
+    def test_a06ad0e1dd13_the_ingested_manifest_is_processed_by_the_workflow_of_the_template(self):
+        # the workflow of a template of media type contentprocessing.MEDIA_TYPE is its list of replacements, applied in order
+        self.assertEqual(self.process([('a', 'b'), ('b', 'c')], 'application/dash+xml', '<M>a</M>'), '<M>c</M>')
 
     def test_6de01c3fa108_the_license_url_is_embedded_where_the_manifest_has_the_placeholder(self):
         # the URL is text of an XML document: a & of its query is written as &amp;
