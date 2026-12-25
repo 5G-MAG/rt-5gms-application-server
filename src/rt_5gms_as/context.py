@@ -60,6 +60,18 @@ EGEST_PUSH_PROTOCOLS = (INGEST_PUSH_INTERFACE_1, INGEST_PUSH_INTERFACE_2)
 # table 10.4.1-1: the contribution protocol at reference points M4u and M10u
 CONTRIBUTION_PROTOCOL = INGEST_PUSH_INTERFACE_1
 
+# the controlled vocabulary of the locator types of a geofence (TS 26.510 V19.2.0 table B.1-1)
+GEO_LOCATOR_ISO3166 = 'urn:3gpp:media-delivery:locator-type:iso3166'
+GEO_LOCATOR_TRACKING_AREA_CODE = 'urn:3gpp:media-delivery:locator-type:trackingAreaCode'
+# the TAI FQDN of TS 23.003 V19.8.0 clause 19.4.2.3: tac-lb<TAC-low-byte>.tac-hb<TAC-high-byte>.tac.epc.mnc<MNC>.mcc<MCC>.3gppnetwork.org
+TRACKING_AREA_FQDN = re.compile(r'^tac-lb([0-9a-f]{2})\.tac-hb([0-9a-f]{2})\.tac\.epc\.mnc[0-9]{3}\.mcc[0-9]{3}\.3gppnetwork\.org$', re.IGNORECASE)
+
+
+def is_tracking_area_fqdn(name):
+    '''Whether the name is the FQDN of a Tracking Area Identity (domain names are not case sensitive); the TAC values 0000 and FFFE are reserved'''
+    found = TRACKING_AREA_FQDN.match(name)
+    return found is not None and (found.group(2) + found.group(1)).lower() not in ('0000', 'fffe')
+
 def wrapped_default(self, obj):
     return getattr(obj.__class__, "__jsontype__", getattr(obj.__class__, "__str__", wrapped_default.default))(obj)
 wrapped_default.default = json.JSONEncoder().default
@@ -777,14 +789,23 @@ class Context(object):
                     if name is not None and re.match(r'^[A-Za-z0-9_.~-]+$', name) is None:
                         raise Context.ValueError('A parameter name has only unreserved URL characters', 'distributionConfigurations.urlSignature')
             if distrib.geo_fencing is not None:
-                # TS 26.512 V19.3.0 clause 7.6.4.6: the zone of a UE is known to the AS only through the operator's address ranges
-                # implementation choice, text silent about a locator type that the AS cannot evaluate, see AS audit O-16 (no CR): the tracking area code
-                # (TS 26.510 table B.1-1) needs the tracking area of the UE, which only the core knows; the configuration is refused at M3 (400) and not
-                # kept to be ignored, which would open the content to every UE
-                if distrib.geo_fencing.locator_type != 'urn:3gpp:media-delivery:locator-type:iso3166':
-                    raise Context.ValueError('Only the locator type urn:3gpp:media-delivery:locator-type:iso3166 is supported', 'distributionConfigurations.geoFencing.locatorType')
-                if not self.getConfigVar('5gms_as', 'geo_ranges_file', ''):
-                    raise Context.ValueError('Geofencing needs the AS option geo_ranges_file (the address ranges of the countries)', 'distributionConfigurations.geoFencing')
+                # TS 26.512 V19.3.0 clause 7.6.4.6: the zone of a UE is known to the AS only through the operator's tables of address ranges: of the
+                # countries (option geo_ranges_file) for the locator type ISO 3166, of the tracking areas (option geo_tracking_areas_file) for the
+                # locator type tracking area code; implementation choice (the specification is silent how the AS learns the zone of a UE)
+                # any other locator type cannot be evaluated: the configuration is refused at M3 (400) and not kept to be ignored, which would open the
+                # content to every UE
+                locator_type = distrib.geo_fencing.locator_type
+                if locator_type == GEO_LOCATOR_ISO3166:
+                    if not self.getConfigVar('5gms_as', 'geo_ranges_file', ''):
+                        raise Context.ValueError('Geofencing needs the AS option geo_ranges_file (the address ranges of the countries)', 'distributionConfigurations.geoFencing')
+                elif locator_type == GEO_LOCATOR_TRACKING_AREA_CODE:
+                    if not self.getConfigVar('5gms_as', 'geo_tracking_areas_file', ''):
+                        raise Context.ValueError('Geofencing by tracking area code needs the AS option geo_tracking_areas_file (the address ranges of the tracking areas)', 'distributionConfigurations.geoFencing')
+                    for locator in distrib.geo_fencing.locators:
+                        if not is_tracking_area_fqdn(locator):
+                            raise Context.ValueError('A locator of the type tracking area code is the FQDN of a Tracking Area Identity, tac-lb<TAC-low-byte>.tac-hb<TAC-high-byte>.tac.epc.mnc<MNC>.mcc<MCC>.3gppnetwork.org, of a TAC that is not reserved', 'distributionConfigurations.geoFencing.locators')
+                else:
+                    raise Context.ValueError('Only the locator types urn:3gpp:media-delivery:locator-type:iso3166 and urn:3gpp:media-delivery:locator-type:trackingAreaCode are supported', 'distributionConfigurations.geoFencing.locatorType')
 
     def __addContentPublishingConfiguration(self, resource_id: str, cpc: ContentPublishingConfiguration, force: bool = True):
         '''Load a content publishing configuration

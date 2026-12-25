@@ -238,6 +238,12 @@ class OpenRestyLocationConfig(object):
     def _access_json(self) -> str:
         return self.__lua_json()
 
+    def __geo_ranges_file(self) -> str:
+        '''The table of address ranges that gives the zone of a UE for the locator type of the geofence: of the tracking areas or of the countries'''
+        if self.geo_fencing is not None and self.geo_fencing['locatorType'] == 'urn:3gpp:media-delivery:locator-type:trackingAreaCode':
+            return self.__context.getConfigVar('5gms_as', 'geo_tracking_areas_file', '')
+        return self.__context.getConfigVar('5gms_as', 'geo_ranges_file', '')
+
     def _access_phase(self, prefix: str) -> str:
         '''The access phase of the location: the CORS preflight of the domain name alias, the URL signature and the geofence (clauses 7.6.4.5 and 7.6.4.6)'''
         ret = ''
@@ -251,7 +257,7 @@ class OpenRestyLocationConfig(object):
 {prefix}    if cfg.signature and not m4daccess.verify_signature(cfg.signature) then
 {prefix}      return ngx.exit(ngx.HTTP_FORBIDDEN)
 {prefix}    end
-{prefix}    if cfg.geo and not m4daccess.check_geo(cfg.geo, "{self.__context.getConfigVar('5gms_as', 'geo_ranges_file', '')}") then
+{prefix}    if cfg.geo and not m4daccess.check_geo(cfg.geo, "{self.__geo_ranges_file()}") then
 {prefix}      return ngx.exit(ngx.HTTP_FORBIDDEN)
 {prefix}    end
 {prefix}  }}

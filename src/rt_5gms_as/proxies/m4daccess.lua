@@ -79,8 +79,11 @@ function m4daccess.verify_signature(sig)
 end
 
 -- Clause 7.6.4.6: access is limited to the UEs located in the zones, which the operator maps from the addresses of the UEs (a file of
--- address ranges with the country of each, for the locator type iso3166)
-local ranges = nil
+-- address ranges with the zone of each: a country for the locator type iso3166, a tracking area for the locator type trackingAreaCode)
+local GEO_TRACKING_AREA_CODE = "urn:3gpp:media-delivery:locator-type:trackingAreaCode"
+
+-- the ranges of each file, read once: the kind is "iso" (a country or subdivision code) or "tac" (the FQDN of a Tracking Area Identity)
+local ranges_of_file = {}
 
 local function parse_address(text)
     local buf = ffi.new("uint8_t[16]")
@@ -98,25 +101,36 @@ local function parse_address(text)
     return nil
 end
 
-local function load_ranges(path)
+local function zone_of_line(line, kind)
+    if kind == "tac" then
+        -- implementation choice (the specification is silent how the AS learns the tracking area of a UE): the FQDN of the Tracking Area Identity
+        -- (TS 23.003 clause 19.4.2.3), which is what the locators are; names of the DNS are not case sensitive
+        local cidr, tai = line:lower():match("^%s*([%x%.:]+/%d+)%s*[, ]%s*(tac%-lb%x%x%.tac%-hb%x%x%.tac%.epc%.mnc%d%d%d%.mcc%d%d%d%.3gppnetwork%.org)%s*$")
+        return cidr, tai
+    end
+    -- the zone is an ISO 3166-1 alpha-2 country code or an ISO 3166-2 code (country code, hyphen, subdivision code of up to three characters)
+    local cidr, country = line:match("^%s*([%x%.:]+/%d+)%s*[, ]%s*(%a%a%-%w%w?%w?)%s*$")
+    if not cidr then
+        cidr, country = line:match("^%s*([%x%.:]+/%d+)%s*[, ]%s*(%a%a)%s*$")
+    end
+    return cidr, country and country:upper()
+end
+
+local function load_ranges(path, kind)
     local list = {}
     local f = io.open(path, "r")
     if not f then
         return list
     end
     for line in f:lines() do
-        -- the zone is an ISO 3166-1 alpha-2 country code or an ISO 3166-2 code (country code, hyphen, subdivision code of up to three characters)
-        local cidr, country = line:match("^%s*([%x%.:]+/%d+)%s*[, ]%s*(%a%a%-%w%w?%w?)%s*$")
-        if not cidr then
-            cidr, country = line:match("^%s*([%x%.:]+/%d+)%s*[, ]%s*(%a%a)%s*$")
-        end
+        local cidr, zone = zone_of_line(line, kind)
         if cidr then
             local addr, bits = cidr:match("^(.*)/(%d+)$")
             local bin = parse_address(addr)
             if bin then
                 bits = tonumber(bits)
                 if not addr:find(":", 1, true) then bits = bits + 96 end
-                list[#list + 1] = {bin = bin, bits = bits, country = country:upper()}
+                list[#list + 1] = {bin = bin, bits = bits, zone = zone}
             end
         end
     end
@@ -137,19 +151,27 @@ local function in_range(bin, range)
     return true
 end
 
-function m4daccess.country_of(address, path)
+-- The zone of an address: that of the longest prefix of the file that contains it, nil if none does
+function m4daccess.zone_of(address, path, kind)
+    local key = kind .. "\n" .. path
+    local ranges = ranges_of_file[key]
     if ranges == nil then
-        ranges = load_ranges(path)
+        ranges = load_ranges(path, kind)
+        ranges_of_file[key] = ranges
     end
     local bin = parse_address(address)
     if not bin then return nil end
     local best, best_bits = nil, -1
     for _, r in ipairs(ranges) do
         if r.bits > best_bits and in_range(bin, r) then
-            best, best_bits = r.country, r.bits
+            best, best_bits = r.zone, r.bits
         end
     end
     return best
+end
+
+function m4daccess.country_of(address, path)
+    return m4daccess.zone_of(address, path, "iso")
 end
 
 -- The zone of a UE is what the address ranges give for its address: an ISO 3166-1 alpha-2 country code or an ISO 3166-2 code (TS 26.510 V19.2.0
@@ -167,8 +189,26 @@ function m4daccess.zone_allowed(locators, zone)
     return false
 end
 
+-- A locator of the type tracking area code is the FQDN of a Tracking Area Identity: it gives access to a UE whose tracking area is that one
+function m4daccess.tracking_area_allowed(locators, tai)
+    tai = tai:lower()
+    for _, loc in ipairs(locators) do
+        if loc:lower() == tai then
+            return true
+        end
+    end
+    return false
+end
+
 function m4daccess.check_geo(geo, ranges_file, address)
-    local country = m4daccess.country_of(address or ngx.var.remote_addr, ranges_file)
+    if geo.locatorType == GEO_TRACKING_AREA_CODE then
+        local tai = m4daccess.zone_of(address or ngx.var.remote_addr, ranges_file, "tac")
+        if not tai then
+            return false
+        end
+        return m4daccess.tracking_area_allowed(geo.locators, tai)
+    end
+    local country = m4daccess.zone_of(address or ngx.var.remote_addr, ranges_file, "iso")
     if not country then
         return false
     end

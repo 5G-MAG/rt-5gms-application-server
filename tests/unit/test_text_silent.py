@@ -173,8 +173,9 @@ class M3Reading(unittest.TestCase):
         self.assertTrue(self.ctx.haveContentHostingConfiguration('downstream'))
 
     def test_a_geofencing_locator_type_that_the_as_cannot_evaluate_is_refused(self):
-        # implementation choice, text silent, see AS audit O-16: the tracking area code needs the tracking area of the UE (known to the core only), so
-        # the configuration is refused and not kept with a fence that would let every UE in
+        # implementation choice, text silent, see AS audit O-16: the tracking area code needs the tracking area of the UE, which the AS learns only from
+        # the table of address ranges of the option geo_tracking_areas_file (tests/unit/test_geofence_tracking_area.py); without the option, and for a
+        # locator type that is no term of the vocabulary, the configuration is refused and not kept with a fence that would let every UE in
         chc = self.chc('http://as.example.net/m4d/a/', 'http://origin.example.net/media/').model_dump(by_alias=True, exclude_none=True, mode='json')
         original = self.ctx.getConfigVar
         # the file of address ranges is configured, so that only the locator type can be the reason of the refusal
