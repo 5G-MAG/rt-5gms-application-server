@@ -8,14 +8,14 @@ import unittest
 
 from rt_5gms_as import capif
 from rt_5gms_as.oauth import Authorizer
-from tests.unit.capif_support import HAVE_OPENSSL, Directory, Key, token
+from tests.unit.capif_support import HAVE_OPENSSL, Directory, Key, capif_options, token
 from tests.unit.test_oauth import FakeContext
 
 PATH = '/3gpp-mas-configuration/v1/certificates'
 
 
-def provider(key_path, aef_id='aef-1', **sections):
-    context = FakeContext({'5gms_as.capif': dict({'m3': 'true', 'token_signing_key': key_path}, **sections)})
+def provider(directory, key_path, aef_id='aef-1', **sections):
+    context = FakeContext({'5gms_as.capif': capif_options(directory, key_path, **sections)})
     config = capif.CapifConfig.from_context(context)
     result = capif.M3Provider(config)
     result.aef_id = aef_id
@@ -36,11 +36,12 @@ class M3CapifTest(unittest.TestCase):
         cls.directory.__exit__()
 
     def authorizer(self, **kwargs):
-        context, m3 = provider(self.key.public_path, **kwargs)
+        context, m3 = provider(self.directory.path, self.key.public_path, **kwargs)
         return Authorizer(context, capif=m3), m3
 
     def test_72da2359668d_capif_is_off_by_default(self):
         self.assertIsNone(capif.CapifConfig.from_context(FakeContext({})))
+        self.assertIsNone(capif.CapifConfig.from_context(FakeContext({'5gms_as.capif': capif_options(self.directory.path, self.key.public_path, m3='false')})))
         self.assertIsNone(capif.CapifConfig.from_context(FakeContext({'5gms_as.capif': {'token_signing_key': self.key.public_path}})))
         self.assertIsNone(capif.CapifConfig.from_context(FakeContext({'5gms_as.capif': {'m3': 'false'}})))
         # without it the own authorizer decides, as before
@@ -48,11 +49,13 @@ class M3CapifTest(unittest.TestCase):
         self.assertEqual(Authorizer(FakeContext({'5gms_as.oauth': {}})).check('GET', PATH, None).status_code, 401)
 
     def test_72da2359668d_capif_at_m3_needs_the_key_of_the_core_function(self):
-        for sections in ({'m3': 'true'}, {'m3': 'true', 'token_signing_key': '/nonexistent'}, {'m3': 'yes'}):
+        complete = capif_options(self.directory.path, self.key.public_path)
+        for sections in ({'m3': 'true'}, dict(complete, token_signing_key='/nonexistent'), dict(complete, m3='yes')):
             with self.assertRaises(capif.CapifConfigError, msg=sections):
                 capif.CapifConfig.from_context(FakeContext({'5gms_as.capif': sections}))
         with self.assertRaises(capif.CapifConfigError):
-            capif.CapifConfig.from_context(FakeContext({'5gms_as.capif': {'m3': 'true', 'token_signing_key': os.path.join(self.directory.path, 'core.key')}}))
+            # the private key is not a public key
+            capif.CapifConfig.from_context(FakeContext({'5gms_as.capif': dict(complete, token_signing_key=os.path.join(self.directory.path, 'core.key'))}))
 
     def test_72da2359668d_a_request_with_a_token_of_the_core_function_goes_on(self):
         authz, _ = self.authorizer()
@@ -82,13 +85,13 @@ class M3CapifTest(unittest.TestCase):
             self.assertIn('error="insufficient_scope"', response.headers['www-authenticate'])
 
     def test_72da2359668d_before_the_registration_the_as_answers_503(self):
-        context, m3 = provider(self.key.public_path, aef_id=None)
+        context, m3 = provider(self.directory.path, self.key.public_path, aef_id=None)
         response = Authorizer(context, capif=m3).check('GET', PATH, 'Bearer ' + token(self.key))
         self.assertEqual(response.status_code, 503)
         self.assertEqual(json.loads(response.body)['status'], 503)
 
     def test_72da2359668d_the_own_access_tokens_of_the_as_are_not_taken_at_m3_with_capif(self):
-        context = FakeContext({'5gms_as.capif': {'m3': 'true', 'token_signing_key': self.key.public_path}, '5gms_as.oauth': {},
+        context = FakeContext({'5gms_as.capif': capif_options(self.directory.path, self.key.public_path), '5gms_as.oauth': {},
                                '5gms_as.oauth.client.af': {'secret': 's', 'scopes': '*'}})
         m3 = capif.M3Provider(capif.CapifConfig.from_context(context))
         m3.aef_id = 'aef-1'

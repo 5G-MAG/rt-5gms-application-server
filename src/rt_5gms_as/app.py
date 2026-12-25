@@ -188,6 +188,19 @@ async def __app(context):
         context.appLog().error("Edge processing (section 5gms_as.edge): %s", err)
         return 1
 
+    # CAPIF at M3 (TS 26.501 clause 4.11.2.2), optional: the section 5gms_as.capif with m3 = true. The access token of a request is then one of the CAPIF
+    # core function (capif.py) and the AS registers at the core function and publishes the Mas_Configuration API once M3 is served.
+    capif_registration = None
+    try:
+        capif_config = capif.CapifConfig.from_context(context)
+        capif_provider = capif.M3Provider(capif_config) if capif_config is not None else None
+        if capif_config is not None:
+            capif_registration = capif.M3Registration(capif_config, capif_provider, capif_config.interface(context.getConfigVar('5gms_as', 'm3_listen'), context.m3Port()),
+                                                      log=context.appLog())
+    except capif.CapifConfigError as err:
+        context.appLog().error("CAPIF at M3 (section 5gms_as.capif): %s", err)
+        return 1
+
     # Reference point M3d: Service Access Information and CMCD reports for the 5GMSd AF, when the section 5gms_as.m3d names its address
     reporter = m3d.from_context(context)
     if reporter is not None:
@@ -271,13 +284,6 @@ async def __app(context):
         return AppJSONResponse(status_code=exc.status_code, content=problem.object, headers=headers, media_type='application/problem+json')
 
     # OAuth 2.0 at M3 (TS 26.512 clause 6.6.3): the token endpoint and the check of the access token, if [5gms_as.oauth] is configured
-    # With CAPIF supported at M3 ([5gms_as.capif]) the access token is the one of the CAPIF core function (capif.py)
-    try:
-        capif_config = capif.CapifConfig.from_context(context)
-    except capif.CapifConfigError as err:
-        context.appLog().error("CAPIF at M3 (section 5gms_as.capif): %s", err)
-        return 1
-    capif_provider = capif.M3Provider(capif_config) if capif_config is not None else None
     authorizer = Authorizer(context, capif=capif_provider)
 
     @m3_app.middleware('http')
@@ -312,6 +318,10 @@ async def __app(context):
 
     m3_config = hypercorn.Config.from_mapping(include_server_header=False, h11_max_incomplete_size=4 * 1024 * 1024, bind=context.getConfigVar('5gms_as','m3_listen')+':'+str(context.m3Port()), loglevel='DEBUG', accesslog='-', errorlog='-')
     m3_serve_task = async_create_task(hypercorn.asyncio.serve(m3_app, m3_config), name='M3-server')
+
+    # M3 is served: the AS registers at the CAPIF core function and publishes the Mas_Configuration API (until it has, M3 answers 503)
+    if capif_registration is not None:
+        await capif_registration.start()
 
     # The AS serves M3 and M4 now: it can be discovered as an EAS (TS 26.501 clause 8.1 step 20)
     if eas is not None:
@@ -349,6 +359,8 @@ async def __app(context):
     # We are exiting: the EES is told first that this EAS is gone (TS 23.558 clause 8.4.3.2.4), then the web proxy is stopped
     if eas is not None:
         await eas.stop()
+    if capif_registration is not None:
+        await capif_registration.stop()
 
     # tidy up other tasks
     if not wait_task.done():
