@@ -45,7 +45,17 @@ local function replace_all(text, find, replace)
     return table.concat(out)
 end
 
--- The body of a response of this type after the processing of the template
+-- The text of a URL in an XML document
+local function xml_escape(text)
+    return (text:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;"))
+end
+
+function contentprep.is_mpd(content_type)
+    return type(content_type) == "string" and (content_type:match("^%s*([^;%s]+)") or ""):lower() == "application/dash+xml"
+end
+
+-- The body of a response of this type after the processing of the template: the replacements, then the license acquisition URL at the places of an MPD that
+-- have the text $LicenseUrl$ (TS 26.512 annex G.3.4: the Packager embeds the URL in the MPD)
 function contentprep.process(cfg, content_type, body)
     if not contentprep.is_manifest(content_type) then
         return body
@@ -53,12 +63,16 @@ function contentprep.process(cfg, content_type, body)
     for _, r in ipairs(cfg.replacements or {}) do
         body = replace_all(body, r[1], r[2])
     end
+    if cfg.licenseUrl and contentprep.is_mpd(content_type) then
+        body = replace_all(body, "$LicenseUrl$", xml_escape(cfg.licenseUrl))
+    end
     return body
 end
 
 -- header_filter_by_lua: a manifest of a 200 response is processed as a whole, so its length is not known before
 function contentprep.header_filter(cfg)
-    if ngx.status == 200 and contentprep.is_manifest(ngx.header["Content-Type"]) and #(cfg.replacements or {}) > 0 then
+    if ngx.status == 200 and contentprep.is_manifest(ngx.header["Content-Type"])
+            and (#(cfg.replacements or {}) > 0 or cfg.licenseUrl) then
         ngx.ctx.contentprep_buffer = {}
         ngx.header["Content-Length"] = nil
         ngx.header["Content-Encoding"] = nil

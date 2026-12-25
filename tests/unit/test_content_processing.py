@@ -44,6 +44,16 @@ class Template(unittest.TestCase):
                 with self.assertRaises(contentprocessing.TemplateError):
                     contentprocessing.parse(body)
 
+    def test_6de01c3fa108_a_template_has_the_url_of_the_license_server(self):
+        self.assertEqual(contentprocessing.parse(b'{"licenseUrl": "https://license.example/acquire?a=1&b=2"}'),
+                         {'replacements': [], 'licenseUrl': 'https://license.example/acquire?a=1&b=2'})
+        self.assertEqual(contentprocessing.parse(b'{"licenseUrl": "http://license.example/"}')['licenseUrl'], 'http://license.example/')
+        for body in (b'{"licenseUrl": 5}', b'{"licenseUrl": ""}', b'{"licenseUrl": "ftp://license.example/"}', b'{"licenseUrl": "license.example"}',
+                     b'{"licenseUrl": "https://"}', b'{"licenseUrl": "https://a b.example/"}'):
+            with self.subTest(body=body):
+                with self.assertRaises(contentprocessing.TemplateError):
+                    contentprocessing.parse(body)
+
     def test_dd23d9163cc2_the_media_type_of_the_format_is_found_with_parameters_and_in_any_case(self):
         self.assertTrue(contentprocessing.is_processing_type(contentprocessing.MEDIA_TYPE))
         self.assertTrue(contentprocessing.is_processing_type(contentprocessing.MEDIA_TYPE.upper() + '; charset=utf-8'))
@@ -66,6 +76,11 @@ class WebProxyConfiguration(unittest.TestCase):
         # a response of the origin is not compressed, so that the text can be read
         self.assertIn('proxy_set_header Accept-Encoding ""', text)
         self.assertIn('"replacements": [["a", "b"]]', text)
+
+    def test_6de01c3fa108_the_license_url_reaches_the_web_proxy(self):
+        text = self.text({'replacements': [], 'licenseUrl': 'https://license.example/acquire'})
+        self.assertIn('contentprep.body_filter(', text)
+        self.assertIn('"licenseUrl": "https://license.example/acquire"', text)
 
     def test_5f15cee23eec_a_location_without_a_template_is_as_before(self):
         text = self.text(None)
@@ -96,6 +111,19 @@ class Replacement(unittest.TestCase):
         for kind in ('video/mp4', 'video/iso.segment', 'application/octet-stream', 'text/html'):
             with self.subTest(kind=kind):
                 self.assertEqual(self.process([('a', 'b')], kind, 'aaa'), 'aaa')
+
+    def test_6de01c3fa108_the_license_url_is_embedded_where_the_manifest_has_the_placeholder(self):
+        # the URL is text of an XML document: a & of its query is written as &amp;
+        license_url = ', licenseUrl = "https://license.example/acquire?a=1&b=2"'
+        self.assertEqual(self.process([], 'application/dash+xml', '<Laurl>$LicenseUrl$</Laurl><Laurl>$LicenseUrl$</Laurl>', license_url),
+                         '<Laurl>https://license.example/acquire?a=1&amp;b=2</Laurl><Laurl>https://license.example/acquire?a=1&amp;b=2</Laurl>')
+        # a placeholder that a replacement writes is embedded too
+        self.assertEqual(self.process([('KEY', '$LicenseUrl$')], 'application/dash+xml', '<L>KEY</L>', ', licenseUrl = "https://l.example/"'),
+                         '<L>https://l.example/</L>')
+        # no URL in the template: the placeholder stays; another manifest or another type is not an MPD
+        self.assertEqual(self.process([], 'application/dash+xml', '$LicenseUrl$'), '$LicenseUrl$')
+        self.assertEqual(self.process([], 'application/vnd.apple.mpegurl', '$LicenseUrl$', license_url), '$LicenseUrl$')
+        self.assertEqual(self.process([], 'video/mp4', '$LicenseUrl$', license_url), '$LicenseUrl$')
 
 
 if __name__ == '__main__':
