@@ -23,6 +23,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from fastapi.responses import JSONResponse
 
+from . import media_stream_context
 from .oauth_scopes import OPERATION_SCOPES
 
 _API_PREFIX = '/3gpp-mas-configuration/v1'
@@ -36,7 +37,7 @@ def _compile(path: str) -> 're.Pattern':
     return re.compile('^' + re.sub(r'\\\{[^}]+\\\}', '[^/]+', re.escape(path)) + '$')
 
 
-_OPERATIONS: List[Tuple[str, 're.Pattern', Optional[str]]] = [(m, _compile(p), s) for m, p, s in OPERATION_SCOPES]
+_OPERATIONS: List[Tuple[str, 're.Pattern', Optional[str]]] = [(m, _compile(p), s) for m, p, s in OPERATION_SCOPES + media_stream_context.OPERATION_SCOPES]
 
 
 def _same(a: str, b: str) -> bool:

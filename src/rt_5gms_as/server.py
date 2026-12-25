@@ -18,6 +18,7 @@ from fastapi import Request
 from .exceptions import ProblemException, NoProblemException
 from .context import Context
 from . import contentprocessing
+from . import media_stream_context
 from .schema_checks import content_hosting_configuration_min_items, content_hosting_configuration_value_problems, content_publishing_configuration_min_items, \
     content_publishing_configuration_value_problems, purge_form_problem
 from .proxy_factory import WebProxyError, WebProxyRegexTimeout, ReloadInProgress
@@ -43,6 +44,8 @@ class M3Server:
         Constructor
         '''
         self.__context = None
+        # the metrics reporting entity of the AS (reference point M3d), None when the AS does not report: the collected reports are part of the media stream context
+        self.__reporter = None
         # the (de)activations that the web proxy has not finished, by (kind, resource identifier): see __change_under_way
         self.__changes = {}
 
@@ -53,6 +56,10 @@ class M3Server:
         An application context can be registered which will then be accessible to the API callbacks
         '''
         self.__context = context
+
+    def setReporter(self, reporter):
+        '''Register the metrics reporting entity of the AS (None when the AS does not report at M3d)'''
+        self.__reporter = reporter
 
     #### helpers ####
     def __ready(self, request):
@@ -760,5 +767,82 @@ class M3Server:
         if result == 0:
             raise NoProblemException(status_code=204)
         return result
+
+    #### the media stream context of the AS, subject to transfer at the application context relocation (media_stream_context.py) ####
+    async def media_stream_context(self, request=None):
+        '''Handler for "GET .../media-stream-context": the media stream context of this AS (TS 26.501 clause 4.5.4.2), a JSON object'''
+        ctx = self.__ready(request)
+        await self.__no_body(request)
+        ctx.appLog().info("Giving the media stream context...")
+        return media_stream_context.export_context(ctx, self.__reporter)
+
+    async def import_media_stream_context(self, document, request=None):
+        '''Handler for "PUT .../media-stream-context": take the media stream context of another AS over
+
+        Responds with 204; 400 for a context that is not acceptable (nothing is changed), 410 if it holds a Content Publishing Configuration whose identifier
+        was destroyed here (nothing is changed), 415 if the body is not application/json, 500 if the web proxy cannot realise the configurations (the previous
+        state is back).
+        '''
+        ctx = self.__ready(request)
+        if self.__media_type(request) != 'application/json':
+            raise ProblemException(status_code=415, title='Invalid media type', instance=request.url.path)
+        try:
+            entries, reports = media_stream_context.parse_context(document)
+        except media_stream_context.ContextProblem as err:
+            problem = ProblemException(status_code=400, title='Bad Request', detail='The media stream context is not acceptable', instance=request.url.path,
+                                       invalid_params=[{'param': err.param, 'reason': err.reason}])
+            problem.object['cause'] = 'INVALID_MSG_FORMAT'
+            raise problem
+        for index, (resource_id, cpc, _) in enumerate(entries):
+            base = 'contentPublishingConfigurations[%d]' % index
+            self.__check_id(request, resource_id)
+            problems = content_publishing_configuration_min_items(cpc) + content_publishing_configuration_value_problems(cpc)
+            if problems:
+                problem = ProblemException(status_code=400, title='Bad Request', detail='The media stream context is not acceptable', instance=request.url.path,
+                                           invalid_params=[{'param': base + '.contentPublishingConfiguration.' + p['param'], 'reason': p['reason']} for p in problems])
+                problem.object['cause'] = 'INVALID_MSG_FORMAT'
+                raise problem
+            if ctx.wasContentPublishingConfigurationDestroyed(resource_id):
+                raise ProblemException(status_code=410, title='Content Publishing Configuration Gone', detail=resource_id + ' was destroyed', instance=request.url.path)
+
+        previous = {resource_id: (ctx.findContentPublishingConfiguration(resource_id), ctx.isContentPublishingConfigurationActive(resource_id)) for resource_id, _, _ in entries}
+        applied = []
+
+        def undo():
+            for resource_id in applied:
+                ctx.restoreContentPublishingConfiguration(resource_id, *previous[resource_id])
+
+        ctx.appLog().info("Taking over the media stream context: %d content publishing configuration(s)...", len(entries))
+        try:
+            for resource_id, cpc, active in entries:
+                if ctx.haveContentPublishingConfiguration(resource_id):
+                    ctx.updateContentPublishingConfiguration(resource_id, cpc)
+                else:
+                    ctx.addContentPublishingConfiguration(resource_id, cpc)
+                applied.append(resource_id)
+                ctx.setContentPublishingConfigurationActive(resource_id, active)
+        except Context.ValueError as err:
+            undo()
+            raise ProblemException(status_code=400, title='Invalid Content Publishing Configuration', detail=str(err), instance=request.url.path, invalid_params=[{'param': err.args[1], 'reason': err.args[0]}])
+        except Context.ConfigError as err:
+            undo()
+            raise ProblemException(status_code=500, title='Error in Content Publishing Configuration', detail=str(err), instance=request.url.path)
+        if applied:
+            wp = ctx.webProxy()
+            try:
+                if not wp.daemonRunning():
+                    ok = await wp.writeConfiguration() and await wp.startDaemon()
+                else:
+                    ok = await wp.reloadAndWait() is True
+            except Exception as err:
+                ctx.appLog().error("The web proxy could not use the media stream context: %s", err)
+                ok = False
+            if not ok:
+                undo()
+                await self.__reload(ctx, 'the media stream context')
+                raise ProblemException(status_code=500, title='Internal Server Error', detail='The web proxy cannot realise these Content Publishing Configurations', instance=request.url.path)
+        if reports is not None and self.__reporter is not None:
+            self.__reporter.import_state(reports)
+        raise NoProblemException(status_code=204, media_type='application/json')
 
 server = M3Server()

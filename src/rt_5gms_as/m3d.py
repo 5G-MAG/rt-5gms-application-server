@@ -414,6 +414,57 @@ class AfClient(object):
         return '%s/service-access-information/%s' % (self.api, urllib.parse.quote(external_service_id, safe=''))
 
 
+def parse_state(state: Any) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    '''Check the collected reports that are given for a transfer (MetricsReporter.export_state) and return their sessions and retries
+
+    Raises ValueError(property, reason) for the first thing that is not acceptable; the property is a path in the state.
+    '''
+    def number(value: Any) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    if not isinstance(state, dict):
+        raise ValueError('.', 'has to be a JSON object')
+    sessions = state.get('sessions', [])
+    if not isinstance(sessions, list):
+        raise ValueError('sessions', 'has to be a list')
+    for index, entry in enumerate(sessions):
+        base = 'sessions[%d]' % index
+        if not isinstance(entry, dict):
+            raise ValueError(base, 'has to be an object')
+        for name in ('afResourceId', 'sessionId'):
+            if not isinstance(entry.get(name), str) or not entry[name]:
+                raise ValueError(base + '.' + name, 'has to be a string that is not empty')
+        if entry.get('contentId') is not None and not isinstance(entry['contentId'], str):
+            raise ValueError(base + '.contentId', 'has to be a string')
+        if entry.get('startedAt') is not None and not number(entry['startedAt']):
+            raise ValueError(base + '.startedAt', 'has to be a number')
+        pending = entry.get('pending')
+        if not isinstance(pending, dict):
+            raise ValueError(base + '.pending', 'has to be an object')
+        for config_id, samples in pending.items():
+            if not isinstance(samples, list):
+                raise ValueError('%s.pending.%s' % (base, config_id), 'has to be a list')
+            for sample in samples:
+                if not isinstance(sample, dict) or not isinstance(sample.get('sampleTimestamp'), str) or not isinstance(sample.get('mediaStreamingClientData'), dict):
+                    raise ValueError('%s.pending.%s' % (base, config_id), 'has samples with a sampleTimestamp and mediaStreamingClientData')
+    retry = state.get('retry', [])
+    if not isinstance(retry, list):
+        raise ValueError('retry', 'has to be a list')
+    for index, entry in enumerate(retry):
+        base = 'retry[%d]' % index
+        if not isinstance(entry, dict):
+            raise ValueError(base, 'has to be an object')
+        if not number(entry.get('notBefore')):
+            raise ValueError(base + '.notBefore', 'has to be a number')
+        if not isinstance(entry.get('url'), str) or not entry['url'].startswith(('http://', 'https://')):
+            raise ValueError(base + '.url', 'has to be an http or https URL')
+        if not isinstance(entry.get('body'), dict):
+            raise ValueError(base + '.body', 'has to be an object')
+        if not isinstance(entry.get('tries'), int) or isinstance(entry['tries'], bool) or not 1 <= entry['tries'] <= RETRY_TRIES:
+            raise ValueError(base + '.tries', 'has to be a number from 1 to %d' % RETRY_TRIES)
+    return sessions, retry
+
+
 class _Sai(object):
     def __init__(self):
         self.provisioning_session_id: Optional[str] = None
@@ -673,6 +724,46 @@ class MetricsReporter(object):
     def __later(self, when: float, url: str, body: Dict[str, Any], tries: int) -> None:
         if tries < RETRY_TRIES and len(self.__retry) < MAX_RETRY_QUEUE:
             self.__retry.append((when, url, body, tries + 1))
+
+    #### The collected reports that go with the media stream context (TS 26.501 clause 4.5.4.2) ####
+    def export_state(self) -> Dict[str, Any]:
+        '''What was collected and is not delivered: the samples of the media delivery sessions that are open and the reports that the AF did not take
+
+        The AS keeps what it gives, it does not stop reporting it. This is a part of the media stream context of the AS that is subject to transfer at
+        the application context relocation (media_stream_context.py).
+        '''
+        sessions = []
+        for (resource_id, session_id), session in self.__sessions.items():
+            pending = {config_id: list(samples) for config_id, samples in session.pending.items() if samples}
+            if pending:
+                entry: Dict[str, Any] = {'afResourceId': resource_id, 'sessionId': session_id, 'startedAt': session.start, 'pending': pending}
+                if session.content_id:
+                    entry['contentId'] = session.content_id
+                sessions.append(entry)
+        retry = [{'notBefore': when, 'url': url, 'body': body, 'tries': tries} for when, url, body, tries in self.__retry]
+        return {'sessions': sessions, 'retry': retry}
+
+    def import_state(self, state: Any) -> None:
+        '''Take over what another AS collected (export_state of it): its samples go before the ones that this AS has of the same session, and the reports
+        that were not taken by the AF are delivered from here. Raises ValueError, and takes nothing, for a state that is not acceptable.'''
+        sessions, retry = parse_state(state)
+        now = self.__clock()
+        for entry in sessions:
+            key = (entry['afResourceId'], entry['sessionId'])
+            session = self.__sessions.get(key)
+            if session is None:
+                if len(self.__sessions) >= MAX_SESSIONS:
+                    continue
+                session = self.__sessions[key] = _Session(entry['startedAt'] if entry.get('startedAt') is not None else now)
+            session.last_seen = now
+            session.content_id = entry.get('contentId') or session.content_id
+            for config_id, samples in entry['pending'].items():
+                pending = session.pending.setdefault(config_id, [])
+                pending[:0] = samples
+                del pending[:-MAX_PENDING_SAMPLES]
+        for entry in retry:
+            if len(self.__retry) < MAX_RETRY_QUEUE:
+                self.__retry.append((float(entry['notBefore']), entry['url'], entry['body'], entry['tries']))
 
     #### The samples socket and the loops ####
     async def __on_connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

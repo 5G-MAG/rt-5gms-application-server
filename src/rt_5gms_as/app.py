@@ -50,6 +50,7 @@ from .openapi_5g.apis.default_api import router as m3_router
 from .oauth import Authorizer
 from . import edge
 from . import m3d
+from . import media_stream_context
 
 # longest request URI (path and query) that the M3 server processes for an operation whose OpenAPI response table lists 414; a longer one is answered with 414
 M3_MAX_URI_LENGTH = 8192
@@ -274,7 +275,7 @@ async def __app(context):
         if path == '/oauth2/token':
             response = authorizer.token_endpoint(request.method, request.headers.get('content-type'), await request.body(),
                                                  request.headers.get('authorization'))
-        elif path.startswith('/3gpp-mas-configuration/'):
+        elif path.startswith('/3gpp-mas-configuration/') or path == media_stream_context.API_PATH:
             response = authorizer.check(request.method, path, request.headers.get('authorization'))
         else:
             response = None
@@ -284,6 +285,10 @@ async def __app(context):
                 request.state.raw_body = await request.body()
             return await call_next(request)
         return response
+
+    # The media stream context of this AS, which can be transferred to another AS at the application context relocation (TS 26.501 clause 4.5.4.2)
+    server.setReporter(reporter)
+    media_stream_context.add_routes(m3_app, server)
 
     # TODO: Create HTTP server to handle M2 interface and add task to main loop
 
