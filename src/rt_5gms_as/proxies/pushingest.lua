@@ -426,6 +426,56 @@ local function handle_delete(cfg, segs, uri)
     return reply(200)
 end
 
+-- The Media Streamer Entry of a contribution at M4u (TS 26.512 V19.3.0 clause 5.6.1: the Media Streamer sends an HTTP GET to the URL of the Media Streamer
+-- Entry and "the 5GMSu AS shall respond with a 200 (OK) message that includes the requested Media Streamer Entry resource"). TS 26.501 V19.4.0 clause
+-- 4.3.3 gives two kinds of entry point: a URL endpoint to which media can be streamed, and the URL of a downloadable document.
+-- implementation choice (the specification is silent, the clause says "for further study" for the details): the contribution baseURL is the endpoint
+-- (200 with an empty body, it exists and takes the media), the entry point document that the contribution configuration names (cfg.entry, the path below
+-- the baseURL) is served from the store when the source has put it there (200, 404 until then), and every other path is not readable (400 as before).
+-- Returns "endpoint", "document" and the path of the stored object, "missing" or nil.
+function pushingest.entry_lookup(cfg, rel)
+    if rel == "" or rel == "/" then
+        return "endpoint"
+    end
+    if not cfg.entry or rel ~= cfg.entry then
+        return nil
+    end
+    for _, d in ipairs(cfg.distributions) do
+        local mapped = d.dir and pushingest.map_path(d.rules, cfg.prefix .. rel, cfg.prefix)
+        local msegs = mapped and segments(mapped)
+        if msegs and #msegs > 0 then
+            local path = d.dir .. "/" .. table.concat(msegs, "/")
+            if file_exists(path) then
+                return "document", path
+            end
+        end
+    end
+    return "missing"
+end
+
+local function handle_get(cfg, rel)
+    local kind, path = pushingest.entry_lookup(cfg, rel)
+    if kind == nil then
+        return reply(400)
+    elseif kind == "endpoint" then
+        return reply(200)
+    elseif kind == "missing" then
+        return reply(404)
+    end
+    local fh = io.open(path, "rb")
+    if not fh then
+        return reply(404)
+    end
+    local body = fh:read("*a")
+    fh:close()
+    local ext = path:match("%.([^./?]+)$")
+    ngx.status = 200
+    ngx.header["Content-Type"] = cfg.entry_type or (ext and content_types[ext:lower()]) or "application/octet-stream"
+    ngx.header["Content-Length"] = tostring(#body)
+    ngx.print(body)
+    return ngx.exit(200)
+end
+
 -- Receive an HTTP POST or PUT request, or a DELETE for interface 2 (clause 5.2 and 7.1.1 of the DASH-IF text) at the ingest baseURL or below it
 function pushingest.handle(cfg)
     local method = ngx.req.get_method()
@@ -444,6 +494,9 @@ function pushingest.handle(cfg)
     end
     if method == "DELETE" and cfg.delete then
         return handle_delete(cfg, segs, uri)
+    end
+    if method == "GET" and cfg.streamer_entry then
+        return handle_get(cfg, rel)
     end
     if method ~= "POST" and method ~= "PUT" then
         -- clause 5.3, point 5e: in all other scenarios the receiving entity returns 400

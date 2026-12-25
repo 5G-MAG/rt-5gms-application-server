@@ -578,6 +578,16 @@ class OpenRestyPushIngestConfig(object):
         self.check_init: bool = protocol == INGEST_PUSH_INTERFACE_1
         # the directory of the objects of each distribution configuration with its path rewrite rules (in the form for the whole request path)
         self.distributions: List[Dict[str, Any]] = []
+        # a contribution (M4u or M10u) is also the Media Streamer Entry that the Media Streamer reads with HTTP GET (TS 26.512 V19.3.0 clause 5.6.1);
+        # entry is the path of the entry point document below the baseURL and its media type, both optional
+        self.streamer_entry: bool = False
+        self.entry: Optional[str] = None
+        self.entry_type: Optional[str] = None
+
+    def setEntryPoint(self, relative_path: Optional[str], content_type: Optional[str] = None) -> None:
+        '''The entry point document of the contribution: its path below the baseURL (the form that the source uses) and its media type'''
+        self.entry = unquote(relative_path).lstrip('/') if relative_path is not None else None
+        self.entry_type = content_type
 
     def addDistribution(self, directory: str, rules: List[Tuple[str, str]], meta: Optional[str] = None) -> None:
         '''The objects are stored in the folder directory; with a folder meta the lifetime that the source of an object gave it is kept there (see pushingest.lua)'''
@@ -604,7 +614,8 @@ class OpenRestyPushIngestConfig(object):
 
     def __eq__(self, other: Any) -> bool:
         return type(other) is type(self) and self.path_prefix == other.path_prefix and self.provisioning_session == other.provisioning_session \
-            and self.store_dir == other.store_dir and self.protocol == other.protocol and self.distributions == other.distributions
+            and self.store_dir == other.store_dir and self.protocol == other.protocol and self.distributions == other.distributions \
+            and self.entry == other.entry and self.entry_type == other.entry_type and self.streamer_entry == other.streamer_entry
 
     def __ne__(self, other: Any) -> bool:
         return not self == other
@@ -612,8 +623,14 @@ class OpenRestyPushIngestConfig(object):
     async def config(self, indent: int = 0) -> str:
         prefix = ' ' * indent
         tmp = os.path.join(self.store_dir, '.tmp')
-        text = json.dumps({'id': self.token + ':' + self.path_prefix, 'prefix': self.path_prefix, 'tmp': tmp, 'delete': self.allow_delete,
-                           'check_types': self.check_types, 'check_init': self.check_init, 'distributions': self.distributions})
+        document = {'id': self.token + ':' + self.path_prefix, 'prefix': self.path_prefix, 'tmp': tmp, 'delete': self.allow_delete,
+                    'check_types': self.check_types, 'check_init': self.check_init, 'distributions': self.distributions,
+                    'streamer_entry': self.streamer_entry}
+        if self.entry is not None:
+            document['entry'] = self.entry     # not null: the decoder of the web proxy turns a null into a value that is true
+        if self.entry_type is not None:
+            document['entry_type'] = self.entry_type
+        text = json.dumps(document)
         assert ']==]' not in text
         token = self.token
         body = f'''{prefix}  client_max_body_size 0;
@@ -1079,6 +1096,9 @@ class OpenRestyWebProxy(WebProxyInterface):
                 else:
                     server_configs[key].hostnames.update(hostnames)
                 ingest = OpenRestyPushIngestConfig(ctx, unquote(base.path or '/'), resource_id, store, CONTRIBUTION_PROTOCOL, token=token)
+                ingest.streamer_entry = True
+                if contribution.entry_point is not None:
+                    ingest.setEntryPoint(str(contribution.entry_point.relative_path), contribution.entry_point.content_type)
                 if egest.mode == 'PULL':
                     ingest.addDistribution(objects, [], meta)
                 else:

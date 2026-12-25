@@ -479,6 +479,26 @@ class EgestByPush(RealisationBase):
         self.assertNotIn('alias', text)
         self.assertEqual(sorted(name for server in servers.values() for name in server.hostnames), ['up.example.net'])
 
+    def test_the_contribution_endpoint_is_a_media_streamer_entry_read_with_get_29db08973406(self):
+        # TS 26.512 V19.3.0 clause 5.6.1: "The Media Streamer shall send an HTTP GET message to the 5GMSu AS including the URL of the Media Streamer Entry
+        # resource." implementation choice (the specification is silent): the contribution baseURL and the entry point document of the contribution
+        # configuration are the entry; the web proxy is told which (see pushingest.lua)
+        contribution = [dict(cpc_dict()['contributionConfigurations'][0], entryPoint={'relativePath': 'in/manifest.mpd', 'contentType': 'application/dash+xml'})]
+        self.assertEqual(self.create('p1', contributionConfigurations=contribution, egestConfiguration=PUSH_EGEST), 201)
+        config = self.ingest_json(self.realise()[1], 'location "/m4u/ps1/"')
+        self.assertTrue(config['streamer_entry'])
+        self.assertEqual(config['entry'], 'in/manifest.mpd')
+        self.assertEqual(config['entry_type'], 'application/dash+xml')
+
+    def test_a_contribution_without_an_entry_point_document_has_the_endpoint_only_29db08973406(self):
+        self.assertEqual(self.create('p1', egestConfiguration=PUSH_EGEST), 201)
+        config = self.ingest_json(self.realise()[1], 'location "/m4u/ps1/"')
+        self.assertTrue(config['streamer_entry'])
+        self.assertNotIn('entry', config)
+        # the ingest of a hosting configuration (M2d) is not a Media Streamer Entry: a GET there stays refused
+        from rt_5gms_as.proxies.openresty import OpenRestyPushIngestConfig
+        self.assertFalse(OpenRestyPushIngestConfig(self.ctx, '/ingest/', 'ps9', self.dir.name, IF1).streamer_entry)
+
     def test_a_push_distribution_of_a_hosting_configuration_keeps_the_method_post(self):
         proxy = bare_proxy(OpenRestyWebProxy, self.ctx)
         from rt_5gms_as.proxies.openresty import OpenRestyPushIngestConfig
