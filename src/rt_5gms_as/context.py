@@ -104,6 +104,11 @@ purge_regex_timeout = 1.0
 # implement L4S itself: set true only when the system it runs on does (see docs/example-application-server.conf). The 5GMSd AF has the
 # equivalent option mediaAsSupportsL4s, which has to be the same.
 supports_l4s = false
+# What the AS does about the host of L4S at start: log (read the files of /proc/sys/net/ipv4, log the facts and warn when supports_l4s is true but the host
+# cannot serve L4S), enforce (refuse to start in that case) or off (read nothing). l4s_congestion_controls lists the congestion control modules that count as
+# scalable (default prague); the default congestion control of the host has to be one of them.
+l4s_host_check = log
+l4s_congestion_controls = prague
 listen_address = ::
 http_port = 80
 https_port = 443
@@ -462,6 +467,26 @@ class Context(object):
             return self.__config.getboolean('5gms_as', 'supports_l4s', fallback=False)
         except ValueError:
             raise Context.ConfigError('The option supports_l4s of the section 5gms_as has to be true or false')
+
+    def l4sHostCheck(self) -> str:
+        '''What the AS does about the host at start for L4S: log (default), enforce or off (option l4s_host_check, see l4s.py)
+
+        Raises Context.ConfigError for another value.
+        '''
+        value = self.__config.get('5gms_as', 'l4s_host_check', fallback='log').strip().lower()
+        if value not in ('log', 'enforce', 'off'):
+            raise Context.ConfigError('The option l4s_host_check of the section 5gms_as has to be log, enforce or off')
+        return value
+
+    def l4sCongestionControls(self) -> tuple:
+        '''The congestion control modules that count as scalable for L4S (option l4s_congestion_controls, default prague)
+
+        Raises Context.ConfigError for an empty list.
+        '''
+        names = tuple(n.strip() for n in self.__config.get('5gms_as', 'l4s_congestion_controls', fallback='prague').split(',') if n.strip())
+        if not names:
+            raise Context.ConfigError('The option l4s_congestion_controls of the section 5gms_as needs at least one congestion control module')
+        return names
 
     def edgeEnabled(self) -> bool:
         '''Whether this AS is edge-enabled: the section 5gms_as.edge names the EES that the AS registers with as an Edge Application Server'''

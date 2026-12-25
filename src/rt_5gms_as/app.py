@@ -49,6 +49,7 @@ from .exceptions import ProblemException, NoProblemException
 from .openapi_5g.apis.default_api import router as m3_router
 from .oauth import Authorizer
 from . import edge
+from . import l4s
 from . import m3d
 from . import media_stream_context
 
@@ -172,6 +173,12 @@ async def __app(context):
 
     # TS 26.512 V19.3.0 clause 4.6.0.1: say whether this AS supports ECN marking for L4S at M4d (the AF reads the equivalent mediaAsSupportsL4s)
     context.appLog().info("L4S (RFC 9330, 9331 and 9332) at reference point M4d: %s", "declared as supported (supports_l4s)" if context.supportsL4s() else "not supported")
+    # the host: net.ipv4.tcp_ecn and the congestion control module are what L4S needs of it (see l4s.py)
+    try:
+        l4s.startup(context)
+    except Context.ConfigError as err:
+        context.appLog().error("L4S: %s", err)
+        return 1
 
     # Reference point EDGE-3: an edge-enabled AS (the section 5gms_as.edge names the EES) registers with the EES as an EAS (TS 26.501 clause 4.5.2)
     try:
