@@ -81,6 +81,11 @@ class CapifConfig(object):
         self.interface_port: Optional[int] = None
         self.ca_certificate: Optional[str] = None
         self.client_certificate: Optional[Tuple[str, str]] = None
+        # the 5GMS AS as API invoker (capif_invoker.py): the options are checked when the invoker is made
+        self.invoker_notification_destination: Optional[str] = None
+        self.invoker_onboarding_credential: Optional[str] = None
+        self.invoker_public_key: Optional[str] = None
+        self.invoker_private_key: Optional[str] = None
 
     @staticmethod
     def __flag(context: Any, name: str) -> bool:
@@ -127,6 +132,10 @@ class CapifConfig(object):
             if not (get('core_client_certificate') and get('core_client_key')):
                 raise CapifConfigError('The options core_client_certificate and core_client_key go together')
             config.client_certificate = (get('core_client_certificate'), get('core_client_key'))
+        config.invoker_notification_destination = get('invoker_notification_destination') or None
+        config.invoker_onboarding_credential = get('invoker_onboarding_credential') or None
+        config.invoker_public_key = get('invoker_public_key') or None
+        config.invoker_private_key = get('invoker_private_key') or None
         return config
 
     def interface(self, listen_host: Optional[str], listen_port: Optional[int]) -> Tuple[str, str, int]:

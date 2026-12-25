@@ -162,6 +162,15 @@ class CcfDouble(object):
         self.published = {}
         self.fail = {}              # (method, path prefix) -> status or an exception to raise, once
         self.counter = 0
+        # the invoker side: the invokers that were onboarded, the certificate that the double gives them, the key that signs the access tokens
+        self.invokers = {}
+        self.certificate = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n'
+        self.onboarding_status = 201
+        self.selected_method = None
+        self.signing_key = None
+        self.tokens = 0
+        self.expires_in = 3600
+        self.token_type = 'Bearer'
 
     def transport(self):
         import httpx
@@ -233,4 +242,55 @@ class CcfDouble(object):
                 return self.json_response(400, {'title': 'Bad Request', 'status': 400})
             return self.json_response(200, {'securityInfo': [{'aefId': 'aef-1', 'prefSecurityMethods': ['OAUTH'], 'authenticationInfo': 'x'}],
                                             'notificationDestination': 'http://invoker.example.net/notify'})
+        return self.invoker(request, parts, doc)
+
+    def invoker(self, request, parts, doc):
+        '''The CAPIF-1e and CAPIF-2e operations of an API invoker: onboarding, discovery, the security method and the access token'''
+        if parts == ['api-invoker-management', 'v1', 'onboardedInvokers'] and request.method == 'POST':
+            problems = []
+            if not isinstance(doc, dict) or not isinstance(doc.get('notificationDestination'), str):
+                problems.append('notificationDestination is required')
+            elif not isinstance(doc.get('onboardingInformation'), dict) or not isinstance(doc['onboardingInformation'].get('apiInvokerPublicKey'), str):
+                problems.append('onboardingInformation.apiInvokerPublicKey is required')
+            if problems:
+                return self.json_response(400, {'title': 'Bad Request', 'status': 400, 'detail': '; '.join(problems)})
+            self.counter += 1
+            doc['apiInvokerId'] = 'inv-%d' % self.counter
+            doc['onboardingInformation']['apiInvokerCertificate'] = self.certificate
+            doc['onboardingInformation']['onboardingSecret'] = 'secret-%d' % self.counter
+            self.invokers[doc['apiInvokerId']] = doc
+            return self.json_response(self.onboarding_status, doc, self.ROOT + '/api-invoker-management/v1/onboardedInvokers/' + doc['apiInvokerId'])
+        if parts == ['service-apis', 'v1', 'allServiceAPIs'] and request.method == 'GET':
+            query = dict(request.url.params)
+            if query.get('api-invoker-id') not in self.invokers:
+                return self.json_response(403, {'title': 'Forbidden', 'status': 403})
+            found = [api for api in self.published.values() if api['apiName'] == query.get('api-name')]
+            return self.json_response(200, {'serviceAPIDescriptions': found})
+        if parts[:3] == ['capif-security', 'v1', 'trustedInvokers'] and len(parts) == 4 and request.method == 'PUT':
+            invoker = parts[3]
+            if invoker not in self.invokers or not isinstance(doc, dict) or not isinstance(doc.get('notificationDestination'), str) or not doc.get('securityInfo'):
+                return self.json_response(400, {'title': 'Bad Request', 'status': 400})
+            for info in doc['securityInfo']:
+                if not info.get('prefSecurityMethods') or not (info.get('aefId') or info.get('apiId')):
+                    return self.json_response(400, {'title': 'Bad Request', 'status': 400})
+                info['selSecurityMethod'] = self.selected_method if self.selected_method is not None else info['prefSecurityMethods'][0]
+            return self.json_response(201, doc, self.ROOT + '/capif-security/v1/trustedInvokers/' + invoker)
+        if parts[:3] == ['capif-security', 'v1', 'securities'] and len(parts) == 5 and parts[4] == 'token':
+            return self.token(request, parts[3])
         return None
+
+    def token(self, request, invoker):
+        import urllib.parse
+        form = {k: v[0] for k, v in urllib.parse.parse_qs(request.content.decode()).items()}
+        content_type = request.headers.get('content-type', '')
+        if request.method != 'POST' or not content_type.startswith('application/x-www-form-urlencoded'):
+            return self.json_response(400, {'error': 'invalid_request'})
+        if invoker not in self.invokers or form.get('grant_type') != 'client_credentials':
+            return self.json_response(400, {'error': 'unsupported_grant_type'})
+        if form.get('client_id') != invoker or form.get('client_secret') != self.invokers[invoker]['onboardingInformation']['onboardingSecret']:
+            return self.json_response(401, {'error': 'invalid_client'})
+        if not form.get('scope', '').startswith('3gpp#'):
+            return self.json_response(400, {'error': 'invalid_scope'})
+        self.tokens += 1
+        text = token(self.signing_key, iss=invoker, scope=form['scope'], exp=int(time.time()) + self.expires_in, jti=self.tokens)
+        return self.json_response(200, {'access_token': text, 'token_type': self.token_type, 'expires_in': self.expires_in, 'scope': form['scope']})

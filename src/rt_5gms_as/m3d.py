@@ -47,9 +47,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import httpx
 import regex
 
+from . import capif_invoker
 from .utils import decode_resource_id
 
-API_PATH = '/3gpp-maf-session-handling/v1'
+API_NAME = '3gpp-maf-session-handling'
+API_PATH = '/' + API_NAME + '/v1'
 CMCD_SCHEME_PREFIX = 'urn:3gpp:5gms:metrics:common-media-client-data:'
 CMCD_TERM_PREFIX = 'urn:3gpp:5gms:event-exposure:common-media-client-data#'
 REPORT_MEDIA_TYPE = 'application/3gpp-media-delivery-metrics-report+json;version=Rel19'
@@ -362,11 +364,14 @@ class AfClient(object):
     '''HTTP client for the Maf_SessionHandling API of the AF at M3d, with the client credentials grant of TS 26.510 clause 7.4.3'''
     def __init__(self, af_url: str, client_id: Optional[str] = None, client_secret: Optional[str] = None, scope: Optional[str] = None,
                  token_url: Optional[str] = None, transport: Optional[httpx.AsyncBaseTransport] = None, timeout: float = 10.0,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, capif: Optional[Any] = None):
         self.api = af_url.rstrip('/') + API_PATH
         self.__token_url = token_url or af_url.rstrip('/') + '/oauth2/token'
         self.__credentials = (client_id, client_secret or '') if client_id else None
         self.__scope = scope
+        # the 5GMS AS as API invoker of CAPIF (capif_invoker.CapifInvoker): with CAPIF supported at M3 the access token is the one of the CAPIF core function
+        self.__capif = capif
+        self.__af_url = af_url.rstrip('/')
         self.__token: Optional[str] = None
         self.__token_expires = 0.0
         self.__clock = clock
@@ -374,8 +379,15 @@ class AfClient(object):
 
     async def close(self) -> None:
         await self.__http.aclose()
+        if self.__capif is not None:
+            await self.__capif.close()
 
     async def __access_token(self, force: bool) -> Optional[str]:
+        if self.__capif is not None:
+            try:
+                return await self.__capif.access_token(self.__af_url, renew=force)
+            except capif_invoker.CapifInvokerError as err:
+                raise AfError('no access token: %s' % err)
         if self.__credentials is None:
             return None
         if self.__token is not None and not force and self.__clock() < self.__token_expires:
@@ -406,7 +418,7 @@ class AfClient(object):
                 response = await self.__http.request(method, url, headers=headers, **kwargs)
             except httpx.HTTPError as err:
                 raise AfError(str(err))
-            if response.status_code != 401 or self.__credentials is None:
+            if response.status_code != 401 or (self.__credentials is None and self.__capif is None):
                 break
         return response
 
@@ -810,14 +822,14 @@ class MetricsReporter(object):
         await self.__client.close()
 
 
-def from_context(context: Any) -> Optional[MetricsReporter]:
-    '''The reporter for the configuration of the AS, or None when the section 5gms_as.m3d has no af_url'''
+def from_context(context: Any, capif: Optional[Any] = None) -> Optional[MetricsReporter]:
+    '''The reporter for the configuration of the AS, or None when the section 5gms_as.m3d has no af_url; capif is the API invoker of CAPIF when it is supported at M3'''
     section = '5gms_as.m3d'
     af_url = (context.getConfigVar(section, 'af_url', '') or '').strip()
     if not af_url:
         return None
     client = AfClient(af_url, context.getConfigVar(section, 'oauth_client_id') or None, context.getConfigVar(section, 'oauth_client_secret'),
-                      context.getConfigVar(section, 'oauth_scope') or None, context.getConfigVar(section, 'oauth_token_url') or None)
+                      context.getConfigVar(section, 'oauth_scope') or None, context.getConfigVar(section, 'oauth_token_url') or None, capif=capif)
     return MetricsReporter(context, client, session_idle_timeout=float(context.getConfigVar(section, 'session_idle_timeout', '60')))
 
 

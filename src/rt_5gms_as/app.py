@@ -49,6 +49,7 @@ from .exceptions import ProblemException, NoProblemException
 from .openapi_5g.apis.default_api import router as m3_router
 from .oauth import Authorizer
 from . import capif
+from . import capif_invoker
 from . import edge
 from . import l4s
 from . import m3d
@@ -191,18 +192,22 @@ async def __app(context):
     # CAPIF at M3 (TS 26.501 clause 4.11.2.2), optional: the section 5gms_as.capif with m3 = true. The access token of a request is then one of the CAPIF
     # core function (capif.py) and the AS registers at the core function and publishes the Mas_Configuration API once M3 is served.
     capif_registration = None
+    capif_invoker_of_af = None
     try:
         capif_config = capif.CapifConfig.from_context(context)
         capif_provider = capif.M3Provider(capif_config) if capif_config is not None else None
         if capif_config is not None:
             capif_registration = capif.M3Registration(capif_config, capif_provider, capif_config.interface(context.getConfigVar('5gms_as', 'm3_listen'), context.m3Port()),
                                                       log=context.appLog())
+            # when the AS reports to the 5GMS AF at M3d it is the API invoker of the Maf_SessionHandling API (TS 26.501 clause 4.11.2.4)
+            if (context.getConfigVar('5gms_as.m3d', 'af_url', '') or '').strip():
+                capif_invoker_of_af = capif_invoker.CapifInvoker(capif_config, m3d.API_NAME, log=context.appLog())
     except capif.CapifConfigError as err:
         context.appLog().error("CAPIF at M3 (section 5gms_as.capif): %s", err)
         return 1
 
     # Reference point M3d: Service Access Information and CMCD reports for the 5GMSd AF, when the section 5gms_as.m3d names its address
-    reporter = m3d.from_context(context)
+    reporter = m3d.from_context(context, capif=capif_invoker_of_af)
     if reporter is not None:
         await reporter.start(m3d.samples_socket_path(context), int(context.getConfigVar('5gms_as.m3d', 'samples_socket_mode', '666'), 8))
         context.appLog().info("Reporting to the 5GMSd AF at %s (reference point M3d)", context.getConfigVar('5gms_as.m3d', 'af_url'))
