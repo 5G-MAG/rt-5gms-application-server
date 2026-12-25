@@ -48,6 +48,7 @@ from .utils import async_create_task
 from .exceptions import ProblemException, NoProblemException
 from .openapi_5g.apis.default_api import router as m3_router
 from .oauth import Authorizer
+from . import capif
 from . import edge
 from . import l4s
 from . import m3d
@@ -270,7 +271,14 @@ async def __app(context):
         return AppJSONResponse(status_code=exc.status_code, content=problem.object, headers=headers, media_type='application/problem+json')
 
     # OAuth 2.0 at M3 (TS 26.512 clause 6.6.3): the token endpoint and the check of the access token, if [5gms_as.oauth] is configured
-    authorizer = Authorizer(context)
+    # With CAPIF supported at M3 ([5gms_as.capif]) the access token is the one of the CAPIF core function (capif.py)
+    try:
+        capif_config = capif.CapifConfig.from_context(context)
+    except capif.CapifConfigError as err:
+        context.appLog().error("CAPIF at M3 (section 5gms_as.capif): %s", err)
+        return 1
+    capif_provider = capif.M3Provider(capif_config) if capif_config is not None else None
+    authorizer = Authorizer(context, capif=capif_provider)
 
     @m3_app.middleware('http')
     async def oauth_middleware(request, call_next):

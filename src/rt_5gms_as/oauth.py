@@ -11,6 +11,9 @@ endpoint is ``{apiRoot}/oauth2/token`` of the M3 server. The clients are configu
     scopes = *
 
 Without a ``[5gms_as.oauth]`` section every request is accepted, as the empty security requirement of the OpenAPI definitions allows.
+
+With CAPIF supported at M3 (``[5gms_as.capif]`` with ``m3 = true``, capif.py) the access token is the one of the CAPIF core function and this authorizer
+only gives the decision of the API provider (the token endpoint of this module is still served when ``[5gms_as.oauth]`` is configured).
 '''
 
 import base64
@@ -23,7 +26,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from fastapi.responses import JSONResponse
 
-from . import media_stream_context
+from . import capif, media_stream_context
 from .oauth_scopes import OPERATION_SCOPES
 
 _API_PREFIX = '/3gpp-mas-configuration/v1'
@@ -48,8 +51,10 @@ def _same(a: str, b: str) -> bool:
 class Authorizer:
     '''The authorization server and the check of the resource server'''
 
-    def __init__(self, context):
+    def __init__(self, context, capif=None):
         self.__context = context
+        # the API exposing function of CAPIF at M3 (capif.M3Provider), None when CAPIF is not supported at M3
+        self.__capif = capif
         self.__tokens: Dict[str, Tuple[Set[str], bool, float]] = {}
 
     def __clients(self) -> Dict[str, Tuple[str, Set[str]]]:
@@ -64,7 +69,7 @@ class Authorizer:
 
     def enabled(self) -> bool:
         '''Whether authorisation is configured'''
-        return self.__context.hasConfigSection('5gms_as.oauth')
+        return self.__capif is not None or self.__context.hasConfigSection('5gms_as.oauth')
 
     @staticmethod
     def __problem(status: int, title: str, detail: str, challenge: Optional[str] = None) -> JSONResponse:
@@ -84,10 +89,26 @@ class Authorizer:
         for value in [k for k, (_, _, expires) in self.__tokens.items() if expires <= now]:
             del self.__tokens[value]
 
+    def __check_capif(self, authorization: Optional[str]) -> Optional[JSONResponse]:
+        '''The decision of the API exposing function of CAPIF: the access token is one that the CAPIF core function issued'''
+        verdict, reason = self.__capif.decide(authorization)
+        if verdict == capif.ALLOWED:
+            return None
+        if verdict == capif.NOT_READY:
+            return self.__problem(503, 'Service Unavailable', reason)
+        if verdict == capif.NO_TOKEN:
+            # RFC 6750 clause 3.1: no error code when the request lacks any authentication information
+            return self.__problem(401, 'Unauthorized', reason, _REALM)
+        if verdict == capif.INVALID_TOKEN:
+            return self.__problem(401, 'Unauthorized', reason, _REALM + ', error="invalid_token"')
+        return self.__problem(403, 'Forbidden', reason, _REALM + ', error="insufficient_scope"')
+
     def check(self, method: str, path: str, authorization: Optional[str]) -> Optional[JSONResponse]:
         '''Check the access token of a request to the M3 API; returns the answer to send (401 or 403) or `None` if it may go on'''
         if not self.enabled():
             return None
+        if self.__capif is not None:
+            return self.__check_capif(authorization)
         if authorization is None or authorization[:7].lower() != 'bearer ':
             # RFC 6750 clause 3.1: no error code when the request lacks any authentication information
             return self.__problem(401, 'Unauthorized', 'An OAuth 2.0 access token is required', _REALM)
@@ -117,7 +138,7 @@ class Authorizer:
             response = self.__problem(405, 'Method Not Allowed', 'The token endpoint takes POST')
             response.headers['Allow'] = 'POST'
             return response
-        if not self.enabled():
+        if not self.__context.hasConfigSection('5gms_as.oauth'):
             return self.__problem(404, 'Not Found', 'OAuth 2.0 authorisation is not configured')
         if not content_type or content_type.split(';')[0].strip().lower() != 'application/x-www-form-urlencoded':
             return self.__token_error(400, 'invalid_request', 'The body has to be application/x-www-form-urlencoded')
