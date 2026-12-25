@@ -1010,6 +1010,10 @@ class OpenRestyWebProxy(WebProxyInterface):
                         if not rules_locn.addRewriteRule(rr.request_path_pattern, rr.mapped_path):
                             return False
                     ingest.addDistribution(dist_dir, rules_locn.rewrite_rules)
+                    # TS 26.501 clause 5.12.3: the MBSTF ingests the content from this AS by push mode when the MBSF assigned an ingest endpoint
+                    mbs_ingest = self._context.mbsDelivery(provisioning_session_id).get(dc.distribution_id, {})
+                    if mbs_ingest.get('state') == 'PROVISIONED' and mbs_ingest.get('ingestUrl'):
+                        ingest.addPushDistribution(mbs_ingest['ingestUrl'], rules_locn.rewrite_rules, 'PUT')
                     locn = OpenRestyPushLocationConfig(self._context, m4d_path_prefix, provisioning_session_id, dist_dir)
                 else:
                     locn = OpenRestyLocationConfig(self._context, m4d_path_prefix, downstream_origin, provisioning_session_id, downstream_query,

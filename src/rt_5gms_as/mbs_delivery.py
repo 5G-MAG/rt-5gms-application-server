@@ -15,12 +15,14 @@ The M3 data model of the Content Hosting Configuration has no property that carr
 removed) nor the location of the Media Server of the MBSTF Client (a server on the UE, which the Media AS cannot know). implementation choice (the
 specification is silent): a distribution configuration in the body of the M3 operation may have the extension property
 
-    "5gmag-rt-mbs-delivery": {"state": "PROVISIONED" | "REMOVED", "mediaServerBaseUrl": "<http or https URL>"}
+    "5gmag-rt-mbs-delivery": {"state": "PROVISIONED" | "REMOVED", "mediaServerBaseUrl": "<http or https URL>", "ingestUrl": "<http or https URL>"}
 
 in addition to the properties of the data model. Only a distribution configuration with a supplementary distribution network of type DISTRIBUTION_NETWORK_MBS
 may have it (its mode is the one of that network). state PROVISIONED says that the MBS User Service of the distribution exists in the MBSF, and then
 mediaServerBaseUrl is required: the base URL at which the objects of the distribution are served by the Media Server in the MBSTF Client, which is the object
-distribution base URL of the MBS Distribution Session (clause 4.5.6 of TS 26.502). state REMOVED (or no property) says that the manifest is served as it is. The Media AS treats the property like the rest of the body:
+distribution base URL of the MBS Distribution Session (clause 4.5.6 of TS 26.502). ingestUrl is optional: the object ingest base URL that the MBSF assigned
+for push-based object acquisition; a distribution configuration of a Content Hosting Configuration with push-based content ingest forwards every object that
+it receives to it. state REMOVED (or no property) says that the manifest is served as it is. The Media AS treats the property like the rest of the body:
 it is kept with the Content Hosting Configuration and goes with it (see contentprep.lua for the rewriting of the manifest).
 '''
 from typing import Any, Dict, Optional
@@ -60,7 +62,7 @@ def parse(body: Any) -> Dict[str, Dict[str, str]]:
         value = dist[PROPERTY]
         if not isinstance(value, dict):
             raise DeliveryProblem(base, 'has to be an object')
-        unknown = sorted(set(value) - {'state', 'mediaServerBaseUrl'})
+        unknown = sorted(set(value) - {'state', 'mediaServerBaseUrl', 'ingestUrl'})
         if unknown:
             raise DeliveryProblem(base, 'has the unknown properties %s' % ', '.join(unknown))
         if value.get('state') not in ('PROVISIONED', 'REMOVED'):
@@ -72,10 +74,12 @@ def parse(body: Any) -> Dict[str, Dict[str, str]]:
             raise DeliveryProblem(base, 'needs the distributionId of the distribution configuration')
         if value['state'] == 'REMOVED':
             if len(value) > 1:
-                raise DeliveryProblem(base, 'a service that is removed has no location')
+                raise DeliveryProblem(base, 'a service that is removed has neither a location nor an ingest URL')
         else:
             if not _is_url(value.get('mediaServerBaseUrl')):
                 raise DeliveryProblem(base + '.mediaServerBaseUrl', 'is required for a service that is provisioned and has to be an http or https URL')
+            if 'ingestUrl' in value and not _is_url(value['ingestUrl']):
+                raise DeliveryProblem(base + '.ingestUrl', 'has to be an http or https URL')
         result[dist['distributionId']] = dict(value)
     return result
 

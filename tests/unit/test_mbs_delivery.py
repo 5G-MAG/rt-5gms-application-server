@@ -1,8 +1,10 @@
 # Tests of the Media AS for the delivery of 5GMS content via MBS (TS 26.501 clauses 5.12.3 and 5.12.4, TS 26.512 clauses 4.7.2.1 and 4.14):
 # the Media AF directs the Media AS at M3 with the state of the MBS User Service of each distribution configuration and the location of the Media Server
-# in the MBSTF Client, and the Media AS rewrites the presentation manifest of the distribution (mbs_delivery.py, contentprep.lua).
+# in the MBSTF Client, the Media AS rewrites the presentation manifest of the distribution (mbs_delivery.py, contentprep.lua) and pushes the objects to the
+# ingest endpoint that the MBSF assigned.
 # License: 5G-MAG Public License (v1.0)
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -26,6 +28,8 @@ from tests.unit.test_reload_failure import FakeProxy, bare_proxy
 
 RESTY = shutil.which('resty') or ('/usr/local/openresty/bin/resty' if os.path.exists('/usr/local/openresty/bin/resty') else None)
 PROXIES = os.path.join(os.path.dirname(os.path.abspath(rt_5gms_as.__file__)), 'proxies')
+IF1 = 'http://dashif.org/ingest/v1.2/interface-1'
+PUSH = {'mode': 'PUSH', 'protocol': IF1, 'baseURL': 'http://ingest.example.net/live1/'}
 LOCAL = 'http://localhost:8080/m4d/ps1/'
 STATE = {'state': 'PROVISIONED', 'mediaServerBaseUrl': LOCAL}
 
@@ -53,14 +57,15 @@ def request(path, payload=None):
 
 class Direction(unittest.TestCase):
     def test_355_ed08cfa0af86_the_state_and_the_location_that_the_af_gives_are_read_per_distribution(self):
-        self.assertEqual(mbs_delivery.parse(document(delivery=STATE)), {'d1': STATE})
+        body = document(delivery=dict(STATE, ingestUrl='https://mbstf.example/ingest/x/'))
+        self.assertEqual(mbs_delivery.parse(body), {'d1': {'state': 'PROVISIONED', 'mediaServerBaseUrl': LOCAL, 'ingestUrl': 'https://mbstf.example/ingest/x/'}})
         self.assertEqual(mbs_delivery.parse(document(delivery={'state': 'REMOVED'})), {'d1': {'state': 'REMOVED'}})
         self.assertEqual(mbs_delivery.parse(document()), {})
         self.assertEqual(mbs_delivery.parse(None), {})
 
     def test_355_ed08cfa0af86_a_direction_that_cannot_be_acted_on_is_refused(self):
         for delivery in ('PROVISIONED', {}, {'state': 'ON'}, {'state': 'PROVISIONED'}, {'state': 'PROVISIONED', 'mediaServerBaseUrl': 'localhost'},
-                         dict(STATE, other=1), {'state': 'REMOVED', 'mediaServerBaseUrl': LOCAL}):
+                         dict(STATE, ingestUrl='ftp://x/'), dict(STATE, other=1), {'state': 'REMOVED', 'mediaServerBaseUrl': LOCAL}):
             with self.subTest(delivery=delivery):
                 with self.assertRaises(mbs_delivery.DeliveryProblem):
                     mbs_delivery.parse(document(delivery=delivery))
@@ -179,6 +184,20 @@ class WebProxyConfiguration(unittest.TestCase):
         self.assertEqual(mbs_delivery.processing(STATE, 'MODE_HYBRID', 'http://as.example.net/m4d/ps1/')['exclusive'], False)
         self.assertIsNone(mbs_delivery.processing({'state': 'REMOVED'}, 'MODE_HYBRID', 'http://as.example.net/m4d/ps1/'))
         self.assertIsNone(mbs_delivery.processing(None, 'MODE_HYBRID', 'http://as.example.net/m4d/ps1/'))
+
+    def test_bdde0e65e210_an_ingest_endpoint_of_the_mbstf_receives_the_objects_that_the_as_has_received_by_push(self):
+        body = document(delivery=dict(STATE, ingestUrl='https://mbstf.example/base/tmgi1/'), ingest=PUSH)
+        text = self.written(body)
+        start = text.index('pushingest.cfg("c1:/live1/", [==[') + len('pushingest.cfg("c1:/live1/", [==[')
+        distributions = json.loads(text[start:text.index(']==]', start)])['distributions']
+        pushes = [d for d in distributions if 'url' in d]
+        self.assertEqual([(d['url'], d['method']) for d in pushes], [('https://mbstf.example/base/tmgi1/', 'PUT')])
+
+    def test_bdde0e65e210_an_ingest_endpoint_is_not_used_while_the_service_is_removed(self):
+        body = document(delivery={'state': 'REMOVED'}, ingest=PUSH)
+        text = self.written(body)
+        start = text.index('pushingest.cfg("c1:/live1/", [==[') + len('pushingest.cfg("c1:/live1/", [==[')
+        self.assertEqual([d for d in json.loads(text[start:text.index(']==]', start)])['distributions'] if 'url' in d], [])
 
 
 LUA = '''
