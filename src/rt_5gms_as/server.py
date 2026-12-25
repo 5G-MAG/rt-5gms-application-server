@@ -18,6 +18,7 @@ from fastapi import Request
 from .exceptions import ProblemException, NoProblemException
 from .context import Context
 from . import contentprocessing
+from . import mbs_delivery
 from . import media_stream_context
 from .schema_checks import content_hosting_configuration_min_items, content_hosting_configuration_value_problems, content_publishing_configuration_min_items, \
     content_publishing_configuration_value_problems, purge_form_problem
@@ -175,6 +176,21 @@ class M3Server:
             problem.object['cause'] = 'INVALID_MSG_FORMAT'
             raise problem
 
+    @staticmethod
+    async def __mbs_delivery(request, content_hosting_configuration):
+        '''The direction of the Media AF for the delivery via MBS that the body has (see mbs_delivery.py); 400 if it cannot be acted on'''
+        try:
+            body = await request.json()
+        except Exception:
+            return {}
+        try:
+            return mbs_delivery.parse(body)
+        except mbs_delivery.DeliveryProblem as err:
+            problem = ProblemException(status_code=400, title='Bad Request', detail='The request does not comply with the schema', instance=request.url.path,
+                                       invalid_params=[{'param': err.param, 'reason': err.reason}])
+            problem.object['cause'] = 'INVALID_MSG_FORMAT'
+            raise problem
+
     def __check_publishing_schema(self, request, content_publishing_configuration):
         '''Reject a Content Publishing Configuration that breaks a constraint the generated models do not enforce (TS 29.500 clause 5.2.7.2: 400, INVALID_MSG_FORMAT)'''
         if content_publishing_configuration is None:
@@ -252,6 +268,7 @@ class M3Server:
         if self.__media_type(request) != 'application/json':
             raise ProblemException(status_code=415, title='Invalid media type', instance=request.url.path)
         self.__check_schema(request, content_hosting_configuration)
+        direction = await self.__mbs_delivery(request, content_hosting_configuration)
         if ctx.haveContentHostingConfiguration(afResourceId):
             raise ProblemException(status_code=409, title='Content Hosting Configuration Already Exists', instance=request.url.path)
         if ctx.wasContentHostingConfigurationDestroyed(afResourceId):
@@ -259,6 +276,7 @@ class M3Server:
         ctx.appLog().info("Adding content hosting configuration %s..."%(afResourceId))
         try:
             ctx.addContentHostingConfiguration(afResourceId, content_hosting_configuration)
+            ctx.setMbsDelivery(afResourceId, direction)
         except Context.ValueError as err:
             # a referenced resource is invalid: the resource stays uncreated
             raise ProblemException(status_code=400, title='Invalid Content Hosting Configuration', detail=str(err), instance=request.url.path, invalid_params=[{'param': err.args[1], 'reason': err.args[0]}])
@@ -297,14 +315,17 @@ class M3Server:
         if old_chc is None:
             self.__gone_or_missing(request, ctx.wasContentHostingConfigurationDestroyed(afResourceId), 'Content Hosting Configuration')
         self.__check_schema(request, content_hosting_configuration)
-        if old_chc == content_hosting_configuration:
+        direction = await self.__mbs_delivery(request, content_hosting_configuration)
+        previous_direction = ctx.mbsDelivery(afResourceId)
+        if old_chc == content_hosting_configuration and direction == previous_direction:
             raise NoProblemException(status_code=204, media_type='application/json')
         ctx.appLog().info("Updating content hosting configuration %s..."%(afResourceId))
         previous = old_chc
         try:
-            if ctx.updateContentHostingConfiguration(afResourceId, content_hosting_configuration) is not True:
+            if ctx.updateContentHostingConfiguration(afResourceId, content_hosting_configuration) is not True and direction == previous_direction:
                 # the representation is identical to the current one although the objects differ (clause 4.5.4.5: a "no-op")
                 raise NoProblemException(status_code=204, media_type='application/json')
+            ctx.setMbsDelivery(afResourceId, direction)
         except Context.ValueError as err:
             raise ProblemException(status_code=400, title='Invalid Content Hosting Configuration', detail=str(err), instance=request.url.path, invalid_params=[{'param': err.args[1], 'reason': err.args[0]}])
         except Context.ConfigError as err:
@@ -312,6 +333,7 @@ class M3Server:
         if not await self.__reload(ctx, afResourceId):
             # the update is not kept: the state is the one immediately before the operation
             ctx.updateContentHostingConfiguration(afResourceId, previous)
+            ctx.setMbsDelivery(afResourceId, previous_direction)
             await self.__reload(ctx, afResourceId)
             raise ProblemException(status_code=500, title='Internal Server Error', detail='The web proxy cannot realise this Content Hosting Configuration', instance=request.url.path)
         raise NoProblemException(status_code=200, media_type='application/json')

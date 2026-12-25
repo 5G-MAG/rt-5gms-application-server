@@ -1,0 +1,226 @@
+# Tests of the Media AS for the delivery of 5GMS content via MBS (TS 26.501 clauses 5.12.3 and 5.12.4, TS 26.512 clauses 4.7.2.1 and 4.14):
+# the Media AF directs the Media AS at M3 with the state of the MBS User Service of each distribution configuration and the location of the Media Server
+# in the MBSTF Client, and the Media AS rewrites the presentation manifest of the distribution (mbs_delivery.py, contentprep.lua).
+# License: 5G-MAG Public License (v1.0)
+import asyncio
+import logging
+import os
+import shutil
+import subprocess
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+import rt_5gms_as
+from rt_5gms_as import mbs_delivery
+from rt_5gms_as.app import M3_PATH_PREFIX
+from rt_5gms_as.context import Context
+from rt_5gms_as.exceptions import NoProblemException, ProblemException
+from rt_5gms_as.openapi_5g.models.application_server_content_hosting_configuration import ApplicationServerContentHostingConfiguration as CHC
+from rt_5gms_as.proxies.openresty import OpenRestyWebProxy
+from rt_5gms_as.server import M3Server
+
+from tests.unit.nginx_rig import CONFIG, chc_dict
+from tests.unit.test_reload_failure import FakeProxy, bare_proxy
+
+RESTY = shutil.which('resty') or ('/usr/local/openresty/bin/resty' if os.path.exists('/usr/local/openresty/bin/resty') else None)
+PROXIES = os.path.join(os.path.dirname(os.path.abspath(rt_5gms_as.__file__)), 'proxies')
+LOCAL = 'http://localhost:8080/m4d/ps1/'
+STATE = {'state': 'PROVISIONED', 'mediaServerBaseUrl': LOCAL}
+
+
+def network(mode, kind='DISTRIBUTION_NETWORK_MBS'):
+    return {'supplementaryDistributionNetworks': [{'distributionNetworkType': kind, 'distributionMode': mode}]}
+
+
+def document(mode='MODE_HYBRID', delivery=None, kind='DISTRIBUTION_NETWORK_MBS', ingest=None):
+    '''The body of the M3 operation: the Content Hosting Configuration, with the extension property of the distribution if a delivery is given'''
+    body = chc_dict(1, dist=network(mode, kind), ingest=ingest)
+    if delivery is not None:
+        body['distributionConfigurations'][0][mbs_delivery.PROPERTY] = delivery
+    return body
+
+
+def request(path, payload=None):
+    async def body():
+        return b''
+
+    async def read_json():
+        return payload
+    return types.SimpleNamespace(url=types.SimpleNamespace(path=M3_PATH_PREFIX + path), headers={'content-type': 'application/json'}, body=body, json=read_json)
+
+
+class Direction(unittest.TestCase):
+    def test_355_ed08cfa0af86_the_state_and_the_location_that_the_af_gives_are_read_per_distribution(self):
+        self.assertEqual(mbs_delivery.parse(document(delivery=STATE)), {'d1': STATE})
+        self.assertEqual(mbs_delivery.parse(document(delivery={'state': 'REMOVED'})), {'d1': {'state': 'REMOVED'}})
+        self.assertEqual(mbs_delivery.parse(document()), {})
+        self.assertEqual(mbs_delivery.parse(None), {})
+
+    def test_355_ed08cfa0af86_a_direction_that_cannot_be_acted_on_is_refused(self):
+        for delivery in ('PROVISIONED', {}, {'state': 'ON'}, {'state': 'PROVISIONED'}, {'state': 'PROVISIONED', 'mediaServerBaseUrl': 'localhost'},
+                         dict(STATE, other=1), {'state': 'REMOVED', 'mediaServerBaseUrl': LOCAL}):
+            with self.subTest(delivery=delivery):
+                with self.assertRaises(mbs_delivery.DeliveryProblem):
+                    mbs_delivery.parse(document(delivery=delivery))
+
+
+class Operations(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        config = os.path.join(self.dir.name, 'as.conf')
+        with open(config, 'w') as fh:
+            fh.write(CONFIG.format(d=self.dir.name, port=18080, extra=''))
+        self.ctx = Context(config)
+        self.ctx.setAppLog(logging.getLogger('test'))
+        self.server = M3Server()
+        self.server.setContext(self.ctx)
+
+    def call(self, method, body, *results):
+        self.ctx.setWebProxy(FakeProxy(results or (True,)))
+        with self.assertRaises((ProblemException, NoProblemException)) as caught:
+            asyncio.run(getattr(self.server, method)('c1', CHC.model_validate(body), request=request('/content-hosting-configurations/c1', body)))
+        return caught.exception.status_code
+
+    def test_355_ed08cfa0af86_the_direction_is_kept_with_the_configuration_and_goes_with_it(self):
+        self.assertEqual(self.call('create_content_hosting_configuration', document(delivery=STATE)), 201)
+        self.assertEqual(self.ctx.mbsDelivery('c1'), {'d1': STATE})
+        self.assertEqual(self.ctx.mbsDelivery('other'), {})
+        self.ctx.deleteContentHostingConfiguration('c1')
+        self.assertEqual(self.ctx.mbsDelivery('c1'), {})
+
+    def test_355_ed08cfa0af86_the_direction_arrives_with_the_request_of_the_m3_api(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from rt_5gms_as.openapi_5g.apis.default_api import router
+        from rt_5gms_as.server import server
+        server.setContext(self.ctx)
+        self.addCleanup(server.setContext, None)
+        app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+        app.include_router(router, prefix=M3_PATH_PREFIX)
+
+        @app.exception_handler(NoProblemException)
+        @app.exception_handler(ProblemException)
+        async def answer(request, exc):
+            from fastapi.responses import Response
+            return Response(status_code=exc.status_code)
+        self.ctx.setWebProxy(FakeProxy((True,)))
+        answer = TestClient(app).post(M3_PATH_PREFIX + '/content-hosting-configurations/c1', json=document(delivery=STATE))
+        self.assertEqual(answer.status_code, 201, answer.text)
+        self.assertEqual(self.ctx.mbsDelivery('c1'), {'d1': STATE})
+
+    def test_355_ed08cfa0af86_a_change_of_the_direction_alone_is_applied_and_an_unchanged_one_is_not(self):
+        self.call('create_content_hosting_configuration', document(delivery=STATE))
+        self.assertEqual(self.call('replace_content_hosting_configuration', document(delivery=STATE)), 204)
+        self.assertEqual(self.call('replace_content_hosting_configuration', document(delivery={'state': 'REMOVED'})), 200)
+        self.assertEqual(self.ctx.mbsDelivery('c1'), {'d1': {'state': 'REMOVED'}})
+        self.assertEqual(self.call('replace_content_hosting_configuration', document()), 200)
+        self.assertEqual(self.ctx.mbsDelivery('c1'), {})
+
+    def test_355_ed08cfa0af86_a_change_that_the_web_proxy_does_not_apply_is_not_kept(self):
+        self.call('create_content_hosting_configuration', document(delivery={'state': 'REMOVED'}))
+        self.assertEqual(self.call('replace_content_hosting_configuration', document(delivery=STATE), False), 500)
+        self.assertEqual(self.ctx.mbsDelivery('c1'), {'d1': {'state': 'REMOVED'}})
+
+    def test_355_ed08cfa0af86_a_direction_for_a_distribution_without_an_mbs_network_is_400(self):
+        self.assertEqual(self.call('create_content_hosting_configuration', document(delivery=STATE, kind='DISTRIBUTION_NETWORK_EMBMS')), 400)
+        plain = chc_dict(1)
+        plain['distributionConfigurations'][0][mbs_delivery.PROPERTY] = STATE
+        self.assertEqual(self.call('create_content_hosting_configuration', plain), 400)
+        self.assertFalse(self.ctx.haveContentHostingConfiguration('c1'))
+
+
+class WebProxyConfiguration(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        config = os.path.join(self.dir.name, 'as.conf')
+        with open(config, 'w') as fh:
+            fh.write(CONFIG.format(d=self.dir.name, port=18080, extra=''))
+        self.ctx = Context(config)
+        self.ctx.setAppLog(logging.getLogger('test'))
+
+    def written(self, body):
+        self.ctx.addContentHostingConfiguration('c1', CHC.model_validate(body))
+        self.ctx.setMbsDelivery('c1', mbs_delivery.parse(body))
+        real = os.path.isfile
+        with mock.patch('os.path.isfile', side_effect=lambda name: True if name.endswith('mime.types') else real(name)):
+            self.assertTrue(asyncio.run(bare_proxy(OpenRestyWebProxy, self.ctx).writeConfiguration()))
+        with open(os.path.join(self.dir.name, 'nginx.conf')) as fh:
+            return fh.read()
+
+    def test_b60302a4996c_the_manifest_of_a_distribution_in_mbs_delivery_names_the_media_server_of_the_mbstf_client(self):
+        for mode in ('MODE_HYBRID', 'MODE_DYNAMIC'):
+            with self.subTest(mode=mode):
+                text = self.written(document(mode, STATE))
+                self.assertIn('contentprep.header_filter(contentprep.cfg("c1:/m4d/ps1/:processing"', text)
+                self.assertIn('"mbs": {"server": "%s", "base": "http://as.example.net/m4d/ps1/", "exclusive": false}' % LOCAL, text)
+
+    def test_b60302a4996c_a_distribution_whose_service_is_removed_or_that_has_no_direction_is_served_as_before(self):
+        for delivery in ({'state': 'REMOVED'}, None):
+            with self.subTest(delivery=delivery):
+                text = self.written(document('MODE_DYNAMIC', delivery))
+                self.assertNotIn('contentprep.header_filter', text)
+                self.assertIn('location /m4d/ps1/', text)
+
+    def test_b60302a4996c_a_template_of_the_distribution_and_the_direction_both_apply(self):
+        body = document(delivery=STATE)
+        body['distributionConfigurations'][0]['contentPreparationTemplateId'] = 't1'
+        self.ctx.contentPreparationTemplates().put('t1', b'{"replacements": [{"find": "a", "replace": "b"}]}', 'application/vnd.5gmag.content-processing+json')
+        text = self.written(body)
+        self.assertIn('"replacements": [["a", "b"]]', text)
+        self.assertIn('"mbs": {"server"', text)
+
+    def test_88ef1add86dd_the_manifest_of_an_exclusive_distribution_points_only_to_the_media_server_of_the_mbstf_client(self):
+        self.assertEqual(mbs_delivery.processing(STATE, 'MODE_EXCLUSIVE', 'http://as.example.net/m4d/ps1/'),
+                         {'server': LOCAL, 'base': 'http://as.example.net/m4d/ps1/', 'exclusive': True})
+        self.assertEqual(mbs_delivery.processing(STATE, 'MODE_HYBRID', 'http://as.example.net/m4d/ps1/')['exclusive'], False)
+        self.assertIsNone(mbs_delivery.processing({'state': 'REMOVED'}, 'MODE_HYBRID', 'http://as.example.net/m4d/ps1/'))
+        self.assertIsNone(mbs_delivery.processing(None, 'MODE_HYBRID', 'http://as.example.net/m4d/ps1/'))
+
+
+LUA = '''
+package.path = "%s/?.lua;" .. package.path
+local m = require "contentprep"
+local cfg = {replacements = {}, mbs = {server = "%s", base = "%s", exclusive = %s}}
+print((m.process(cfg, "%s", [==[%s]==])))
+'''
+
+
+@unittest.skipIf(RESTY is None, 'the resty command of OpenResty is not available')
+class ManifestRewrite(unittest.TestCase):
+    BASE = 'http://as.example.net/m4d/ps1/'
+
+    def process(self, body, exclusive=False, content_type='application/dash+xml', server=LOCAL):
+        script = LUA % (PROXIES, server, self.BASE, 'true' if exclusive else 'false', content_type, body)
+        out = subprocess.run([RESTY, '-e', script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout[:-1] if out.stdout.endswith('\n') else out.stdout
+
+    def test_b60302a4996c_a_hybrid_manifest_names_the_media_server_of_the_mbstf_client_and_the_as(self):
+        self.assertEqual(self.process('<MPD type="dynamic"><Period id="1"/></MPD>'),
+                         '<MPD type="dynamic"><BaseURL>%s</BaseURL><BaseURL>%s</BaseURL><Period id="1"/></MPD>' % (LOCAL, self.BASE))
+
+    def test_88ef1add86dd_an_exclusive_manifest_names_only_the_media_server_of_the_mbstf_client(self):
+        self.assertEqual(self.process('<MPD><Period/></MPD>', True), '<MPD><BaseURL>%s</BaseURL><Period/></MPD>' % LOCAL)
+
+    def test_b60302a4996c_a_relative_base_url_of_the_manifest_is_also_given_for_the_media_server(self):
+        self.assertEqual(self.process('<MPD><BaseURL>video/</BaseURL><Period/></MPD>'),
+                         '<MPD><BaseURL>%svideo/</BaseURL><BaseURL>video/</BaseURL><Period/></MPD>' % LOCAL)
+        self.assertEqual(self.process('<MPD><BaseURL>video/</BaseURL><Period/></MPD>', True), '<MPD><BaseURL>%svideo/</BaseURL><Period/></MPD>' % LOCAL)
+        # an absolute one names a location that the author chose: it stays, and the Period is not touched
+        absolute = '<MPD><BaseURL>http://origin.example/v/</BaseURL><Period><BaseURL>x/</BaseURL></Period></MPD>'
+        self.assertEqual(self.process(absolute), absolute)
+
+    def test_b60302a4996c_the_urls_are_written_as_text_of_the_document_and_only_a_dash_manifest_is_rewritten(self):
+        self.assertEqual(self.process('<MPD><Period/></MPD>', True, 'application/dash+xml; charset=utf-8', 'http://l.example/a?x=1&y=2'),
+                         '<MPD><BaseURL>http://l.example/a?x=1&amp;y=2</BaseURL><Period/></MPD>')
+        self.assertEqual(self.process('<MPD><Period/></MPD>', False, 'application/vnd.apple.mpegurl'), '<MPD><Period/></MPD>')
+        self.assertEqual(self.process('<MPD><Period/></MPD>', False, 'video/mp4'), '<MPD><Period/></MPD>')
+        self.assertEqual(self.process('<MPDX/>'), '<MPDX/>')
+
+
+if __name__ == '__main__':
+    unittest.main()

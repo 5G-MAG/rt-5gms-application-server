@@ -46,7 +46,7 @@ from urllib.parse import urlparse, unquote
 from ..proxy_factory import WebProxyInterface, WebProxyRegexTimeout, ReloadInProgress, add_web_proxy
 from ..utils import find_executable_on_path, traverse_directory_tree, encode_resource_id, decode_resource_id
 from ..context import Context, INGEST_PULL_PROTOCOLS, INGEST_LOW_LATENCY_PULL_PROTOCOL, INGEST_PUSH_INTERFACE_1, INGEST_PUSH_INTERFACE_2, CONTRIBUTION_PROTOCOL, EGEST_LOW_LATENCY_PULL_PROTOCOL
-from .. import m3d
+from .. import m3d, mbs_delivery
 
 def publishing_token(resource_id: str) -> str:
     '''The identifier of a Content Publishing Configuration as written into the configuration file and into the keys of the cache
@@ -1019,7 +1019,13 @@ class OpenRestyWebProxy(WebProxyInterface):
                             if not locn.addRewriteRule(rr.request_path_pattern, rr.mapped_path):
                                 return False
                 # TS 26.512 V19.3.0 clause 4.2 and TS 26.501 V19.4.0 clause 5.2.5.1: the content is processed as the Content Preparation Template says
-                locn.setProcessing(self._context.contentProcessing(dc.content_preparation_template_id))
+                processing = self._context.contentProcessing(dc.content_preparation_template_id)
+                # TS 26.501 clause 5.12.4.1 step 3: the manifest is modified under the direction of the 5GMSd AF (see mbs_delivery.py)
+                mbs_mode = next((n.distribution_mode for n in dc.supplementary_distribution_networks or [] if n.distribution_network_type == mbs_delivery.MBS), None)
+                mbs = mbs_delivery.processing(self._context.mbsDelivery(provisioning_session_id).get(dc.distribution_id), mbs_mode, str(dc.base_url))
+                if mbs is not None:
+                    processing = dict(processing or {'replacements': []}, mbs=mbs)
+                locn.setProcessing(processing)
                 for cc in dc.caching_configurations or []:
                     if not locn.addCachingRule(cc.url_pattern_filter, cc.caching_directives.no_cache, cc.caching_directives.max_age, cc.caching_directives.status_code_filters):
                         return False

@@ -169,6 +169,8 @@ class Context(object):
         self.__destroyed_certificates = set()
         # the Content Publishing Configurations (TS 26.512 clause 4.5.5), by resource identifier: {'cpc', 'cpc_hash', 'active'}
         self.__publishing = {}
+        # the direction of the Media AF for the delivery via MBS of each Content Hosting Configuration (mbs_delivery.py)
+        self.__mbs_delivery = {}
         self.__templates = None
         # Load the configurations
         self.__loadConfiguration(force=True)
@@ -377,7 +379,20 @@ class Context(object):
 
         Returns True if a configuration was removed and False otherwise.
         '''
+        self.__mbs_delivery.pop(provisioning_session_id, None)
         return self.__delContentHostingConfiguration(provisioning_session_id)
+
+    def mbsDelivery(self, provisioning_session_id: str):
+        '''The direction of the Media AF for the delivery via MBS of the distribution configurations of a Content Hosting Configuration, by distribution
+        identifier (see mbs_delivery.py); empty if there is none'''
+        return {k: dict(v) for k, v in self.__mbs_delivery.get(provisioning_session_id, {}).items()}
+
+    def setMbsDelivery(self, provisioning_session_id: str, delivery):
+        '''Replace the direction of the Media AF for the delivery via MBS of a Content Hosting Configuration'''
+        if delivery:
+            self.__mbs_delivery[provisioning_session_id] = {k: dict(v) for k, v in delivery.items()}
+        else:
+            self.__mbs_delivery.pop(provisioning_session_id, None)
 
     def contentPublishingConfigurations(self):
         '''The Content Publishing Configurations (TS 26.512 V19.3.0 clause 4.5.5) that are active, as a dictionary of ContentPublishingConfiguration objects by resource identifier'''
