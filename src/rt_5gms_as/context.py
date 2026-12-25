@@ -31,6 +31,7 @@ import logging
 import os
 import os.path
 import re
+import socket
 from urllib.parse import urlparse, unquote
 import sys
 from typing import Optional
@@ -98,7 +99,6 @@ https_port = 443
 # ignored with a log entry. It is off by default, as the UDP port has to be reachable and the module is not part of every build.
 http3 = false
 m3_listen = localhost
-m3_port = 7777
 
 # CMCD collector endpoint (disabled by default)
 # Set this to enable CMCD reporting
@@ -448,6 +448,43 @@ class Context(object):
                 cannot be found.
         '''
         return self.__config.get(section, varname, fallback=default)
+
+    # implementation choice (the specification is silent), TS 26.512 V19.3.0 clause 6.0.2.1 asks for "the default listening port number(s)" of the HTTP
+    # versions of M3 and names none: the default port of the http scheme is 80 (RFC 9110 clause 4.2.1)
+    M3_DEFAULT_HTTP_PORT = 80
+    # the port that the AS used by default before: kept where the default port of HTTP cannot be used
+    M3_FALLBACK_PORT = 7777
+
+    @staticmethod
+    def canBind(host, port):
+        '''Whether a TCP listener can be bound to the host and port now (the socket is closed again)'''
+        try:
+            for family, kind, proto, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE):
+                with socket.socket(family, kind, proto) as probe:
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    probe.bind(address)
+                return True
+        except OSError:
+            return False
+        return False
+
+    def m3Port(self):
+        '''The TCP port that the M3 interface listens on
+
+        The option m3_port if it is set. Otherwise the default listening port number of HTTP (80) if the web proxy does not listen on it at reference
+        point M4 (option http_port, on every address) and this process can bind it on m3_listen, else 7777.
+        '''
+        configured = str(self.getConfigVar('5gms_as', 'm3_port', '')).strip()
+        if configured:
+            return int(configured)
+        listen = self.getConfigVar('5gms_as', 'm3_listen', 'localhost')
+        if int(self.getConfigVar('5gms_as', 'http_port', '80')) == self.M3_DEFAULT_HTTP_PORT:
+            self.appLog().info('m3_port is not set and the web proxy listens on port %d at M4: M3 listens on port %d', self.M3_DEFAULT_HTTP_PORT, self.M3_FALLBACK_PORT)
+            return self.M3_FALLBACK_PORT
+        if not self.canBind(listen, self.M3_DEFAULT_HTTP_PORT):
+            self.appLog().info('m3_port is not set and port %d cannot be bound on %s: M3 listens on port %d', self.M3_DEFAULT_HTTP_PORT, listen, self.M3_FALLBACK_PORT)
+            return self.M3_FALLBACK_PORT
+        return self.M3_DEFAULT_HTTP_PORT
 
     def getConfigSections(self, prefix):
         '''The names of the configuration file sections that start with _prefix_'''
