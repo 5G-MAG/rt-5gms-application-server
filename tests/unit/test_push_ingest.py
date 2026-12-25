@@ -381,6 +381,8 @@ class PushIngestConfiguration(unittest.TestCase):
                 self.add(baseURL='http://ingest.example.net' + path)
 
     def test_a_distribution_of_mode_push_goes_with_a_push_ingest_and_names_the_downstream_ingest_baseurl(self):
+        # case 776380fad0d4, TS 26.510 V19.2.0 clause 5.2.8.2: the upstream Content Hosting Configuration of a push chain uses the push ingest and its distribution
+        # for the downstream AS is of mode PUSH
         def add(ingest=None, **dist):
             chc = chc_dict(1, ingest=ingest)
             chc['distributionConfigurations'] = [dict({'distributionId': 'p', 'mode': 'PUSH', 'baseURL': 'http://down.example.net/in/'}, **dist)]
