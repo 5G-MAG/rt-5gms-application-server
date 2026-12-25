@@ -44,7 +44,7 @@ from typing import Any, Callable, Optional, Tuple
 
 import httpx
 
-from . import capif_token
+from . import capif_http, capif_security, capif_token
 
 SECTION = '5gms_as.capif'
 API_NAME = '3gpp-mas-configuration'
@@ -144,11 +144,14 @@ class CapifConfig(object):
 
 class M3Provider(object):
     '''The API exposing function of the Mas_Configuration API at M3: the decision on the access token of a request'''
-    def __init__(self, config: CapifConfig, clock=time.time):
+    def __init__(self, config: CapifConfig, clock=time.time, transport: Optional[httpx.AsyncBaseTransport] = None):
         self.config = config
         self.__clock = clock
-        # the identifier that the CAPIF core function gave to the API exposing function when it registered
+        # the identifiers that the CAPIF core function gave to the API exposing function when it registered and to the Mas_Configuration API when it was published
         self.aef_id: Optional[str] = None
+        self.api_id: Optional[str] = None
+        # the AEF_Security_API: the credentials of the API invokers and what the CAPIF core function revoked
+        self.security = capif_security.AefSecurity(config, self, transport, clock)
 
     def decide(self, authorization: Optional[str]) -> Tuple[str, str]:
         '''The verdict on the Authorization header field of a request at M3, and the reason'''
@@ -157,12 +160,15 @@ class M3Provider(object):
         if authorization is None or authorization[:7].lower() != 'bearer ':
             return NO_TOKEN, 'An access token of the CAPIF core function is required'
         presented = authorization[7:].strip()
+        now = self.__clock()
         try:
-            claims = capif_token.validate(presented, self.config.token_key, self.__clock())
+            claims = capif_token.validate(presented, self.config.token_key, now)
         except capif_token.TokenError as err:
             reasons = {'expired': 'The access token has expired', 'bad_signature': 'The access token is not signed by the CAPIF core function',
                        'unsupported': 'The access token uses an algorithm or a header extension that is not supported'}
             return INVALID_TOKEN, reasons.get(err.kind, 'The access token is not valid')
+        if self.security.revoked(presented, claims.invoker_id, now):
+            return INVALID_TOKEN, 'The authorization of the API invoker has been revoked'
         if not capif_token.scope_permits(claims.scope, self.aef_id, API_NAME):
             return INSUFFICIENT_SCOPE, 'The access token does not give access to the API'
         return ALLOWED, ''
@@ -175,7 +181,6 @@ ROLES = ('AEF', 'APF', 'AMF')
 class M3Registration(object):
     '''The registration of the AS at the CAPIF core function (CAPIF-5) and the publication of the Mas_Configuration API (CAPIF-4)'''
     RETRY_SECONDS = 30
-    TIMEOUT_SECONDS = 10.0
 
     def __init__(self, config: CapifConfig, provider: M3Provider, interface: Tuple[str, str, int], transport: Optional[httpx.AsyncBaseTransport] = None,
                  sleep: Callable[[float], Any] = asyncio.sleep, log: Optional[logging.Logger] = None):
@@ -184,12 +189,7 @@ class M3Registration(object):
         self.__interface = interface
         self.__sleep = sleep
         self.__log = log or logging.getLogger('rt-5gms-as')
-        kwargs = {'transport': transport, 'timeout': self.TIMEOUT_SECONDS}
-        if transport is None:
-            kwargs['verify'] = config.ca_certificate or True
-            if config.client_certificate:
-                kwargs['cert'] = config.client_certificate
-        self.__http = httpx.AsyncClient(**kwargs)
+        self.__http = capif_http.core_client(config, transport)
         self.__task: Optional[asyncio.Task] = None
         self.__registration: Optional[str] = None
         self.__publication: Optional[str] = None
@@ -293,6 +293,11 @@ class M3Registration(object):
             self.__log.error('CAPIF: the CAPIF core function did not publish the Mas_Configuration API: status %d', response.status_code)
             return 'refused'
         self.__publication = self.__absolute(location)
+        try:
+            api_id = response.json().get('apiId')
+            self.__provider.api_id = api_id if isinstance(api_id, str) and api_id else None
+        except (ValueError, AttributeError):
+            pass
         self.__log.info('CAPIF: the Mas_Configuration API is published at the CAPIF core function [%s]', self.__publication)
         return 'ok'
 
@@ -310,5 +315,10 @@ class M3Registration(object):
                 if response is None or response.status_code != 204:
                     self.__log.warning('CAPIF: the CAPIF core function did not confirm the removal of [%s]', url)
         self.__publication = self.__registration = self.__apf_id = None
-        self.__provider.aef_id = None
+        self.__provider.aef_id = self.__provider.api_id = None
         await self.__http.aclose()
+
+
+def add_routes(app: Any, provider: M3Provider) -> None:
+    '''The AEF_Security_API (CAPIF-3) on the application of the M3 listener'''
+    capif_security.add_routes(app, provider)

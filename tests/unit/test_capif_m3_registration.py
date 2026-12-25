@@ -74,6 +74,7 @@ class RegistrationTest(unittest.TestCase):
         self.assertEqual(profile['interfaceDescriptions'][0]['ipv4Addr'], '192.0.2.7')
         self.assertEqual(profile['interfaceDescriptions'][0]['port'], 7777)
         self.assertEqual(len(f.ccf.published), 1)
+        self.assertEqual(f.provider.api_id, 'api-2')
 
     def test_72da2359668d_the_interface_may_be_a_name_or_an_ipv6_address(self):
         for kind, host in (('fqdn', 'as.example.net'), ('ipv6Addr', '2001:db8::7')):

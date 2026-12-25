@@ -225,4 +225,12 @@ class CcfDouble(object):
             if request.method == 'DELETE' and len(parts) == 5 and parts[4] in self.published:
                 del self.published[parts[4]]
                 return self.json_response(204)
+        elif parts[:3] == ['capif-security', 'v1', 'trustedInvokers'] and len(parts) == 4 and request.method == 'GET':
+            # Obtain_API_Invoker_Info: the security information of an API invoker with the authentication information
+            if parts[3] == 'unknown-invoker':
+                return self.json_response(404, {'title': 'Not Found', 'status': 404})
+            if request.url.query.decode() != 'authenticationInfo=true':
+                return self.json_response(400, {'title': 'Bad Request', 'status': 400})
+            return self.json_response(200, {'securityInfo': [{'aefId': 'aef-1', 'prefSecurityMethods': ['OAUTH'], 'authenticationInfo': 'x'}],
+                                            'notificationDestination': 'http://invoker.example.net/notify'})
         return None

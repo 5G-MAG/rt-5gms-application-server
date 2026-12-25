@@ -310,6 +310,9 @@ async def __app(context):
     # The media stream context of this AS, which can be transferred to another AS at the application context relocation (TS 26.501 clause 4.5.4.2)
     server.setReporter(reporter)
     media_stream_context.add_routes(m3_app, server)
+    # CAPIF-3: the AEF_Security_API of the API exposing function, when CAPIF is supported at M3
+    if capif_provider is not None:
+        capif.add_routes(m3_app, capif_provider)
 
     # TODO: Create HTTP server to handle M2 interface and add task to main loop
 
