@@ -56,7 +56,7 @@ class LowLatency(unittest.TestCase):
         conn.close()
         return got_first, done, response.status, {k.lower(): v for k, v in response.getheaders()}, first + rest
 
-    def test_a_partly_received_segment_is_passed_on_at_once(self):
+    def test_113cd955cff0_0d3e49352738_a_partly_received_segment_is_passed_on_at_once(self):
         self.start(LL)
         first, done, status, _, body = self.first_bytes('/m4d/ps1/seg.m4s')
         self.assertEqual((status, body), (200, b'chunk-onechunk-two'))
