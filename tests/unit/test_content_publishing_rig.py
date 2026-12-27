@@ -144,7 +144,8 @@ class ChainedAtM10u(unittest.TestCase):
         contribution = {'contributionId': 'c1', 'mode': 'PULL', 'baseURL': 'http://127.0.0.1:%d/m2u/down1/' % down.port}
         up = Proxy({}, cpcs={'up': cpc_dict(contributionConfigurations=[contribution])})
         self.addCleanup(up.stop)
-        self.assertEqual(up.get(M2U, '/m2u/ps1/asset/seg1.m4s')[0], 404)
+        # another object for the 404: the upstream AS caches the answer of the downstream AS (the default caching rule keeps any status for a minute)
+        self.assertEqual(up.get(M2U, '/m2u/ps1/asset/seg0.m4s')[0], 404)
         self.assertEqual(down.send('PUT', M4U, '/m4u/ps1/asset/seg1.m4s', b'one')[0], 200)
         status, headers, body = up.get(M2U, '/m2u/ps1/asset/seg1.m4s')
         self.assertEqual((status, body), (200, b'one'))
