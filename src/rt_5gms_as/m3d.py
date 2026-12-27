@@ -135,8 +135,14 @@ def _enum(*allowed: str) -> Callable[[Any], Optional[str]]:
     return lambda value: value if _unquoted(value) and value in allowed else None
 
 
-# RFC 3986 clause 4.2 relative-ref, as far as characters go: unreserved, sub-delims, ":", "@", "/", "?", "#" and percent-encoded octets
-_RELATIVE_REF = re.compile(r"(?:[A-Za-z0-9._~!$&'()*+,;=:@/?#-]|%[0-9A-Fa-f]{2})*")
+# RFC 3986 clauses 3.3 and 4.2: relative-ref = relative-part [ "?" query ] [ "#" fragment ] with relative-part = "//" authority path-abempty / path-absolute /
+# path-noscheme / path-empty. A reference that starts with a scheme (http://host/path, a:b) is a URI and no relative-ref: the first segment of a path-noscheme has no colon.
+_PCT = r'%[0-9A-Fa-f]{2}'
+_PCHAR = r"(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%s)" % _PCT
+_PCHAR_NO_COLON = r"(?:[A-Za-z0-9._~!$&'()*+,;=@-]|%s)" % _PCT
+_AUTHORITY = r"(?:[A-Za-z0-9._~!$&'()*+,;=:@\[\]-]|%s)*" % _PCT
+_RELATIVE_REF = re.compile(r"(?://%(auth)s(?:/%(p)s*)*|/(?:%(p)s+(?:/%(p)s*)*)?|%(nc)s+(?:/%(p)s*)*|)(?:\?(?:%(p)s|[/?])*)?(?:#(?:%(p)s|[/?])*)?"
+                           % {'auth': _AUTHORITY, 'p': _PCHAR, 'nc': _PCHAR_NO_COLON})
 
 
 def _relative_ref(value: Any) -> Optional[str]:
