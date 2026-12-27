@@ -1413,7 +1413,11 @@ class OpenRestyWebProxy(WebProxyInterface):
                     if found:
                         matching.append(object_path)
         for object_path in matching:
-            os.remove(object_path)
+            try:
+                os.remove(object_path)
+            except FileNotFoundError:
+                # gone meanwhile (a DELETE of the source of the object, or an overlapping purge): that object is purged
+                pass
         return len(matching)
 
     async def purgeContentPublishing(self, resourceId: str, pattern: str) -> int:
@@ -1441,7 +1445,11 @@ class OpenRestyWebProxy(WebProxyInterface):
                     except TimeoutError:
                         raise WebProxyRegexTimeout('The regular expression took longer than %s s on one media resource' % timeout)
                     if found:
-                        os.remove(os.path.join(dirpath, filename))
+                        try:
+                            os.remove(os.path.join(dirpath, filename))
+                        except FileNotFoundError:
+                            # gone meanwhile (an overlapping purge): that media resource is purged
+                            pass
                         # and the lifetime that the source of the object gave it
                         try:
                             os.remove(os.path.join(self._context.publishingDir(), encode_resource_id(resourceId), 'meta', relative))

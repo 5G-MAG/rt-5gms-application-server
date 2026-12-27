@@ -460,7 +460,11 @@ class WebProxyInterface(object):
         filesystem.
         '''
         for f in to_purge:
-            await aiofiles.os.remove(f)
+            try:
+                await aiofiles.os.remove(f)
+            except FileNotFoundError:
+                # gone meanwhile (the web proxy removes the entries that expired, and two purge requests can overlap): that entry is purged
+                pass
 
     async def _postPurgeActions(self):
         '''Perform post purge actions
