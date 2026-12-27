@@ -69,7 +69,15 @@ class CmcdRig(RealAS):
         self.af.sai[external] = sai(*entries, psid=psid)
         svc = self.provision(external_service_id=external)
         self.assertTrue(self.af.waiting_for('GET', API + '/service-access-information/' + external), self.server.output())
+        self.applied(external)
         return svc, psid
+
+    def applied(self, external, timeout=30):
+        '''Wait until the AS has taken up the Service Access Information of the external service identifier (its log says so), and not only asked for it'''
+        deadline = time.time() + timeout
+        while 'Service Access Information of %s:' % external not in self.server.output():
+            self.assertLess(time.time(), deadline, self.server.output())
+            time.sleep(0.05)
 
     def reports(self, psid, count=1, timeout=30):
         '''The (path, body of the report) of the reports that the AF got below the Provisioning Session, when there are at least count of them'''
