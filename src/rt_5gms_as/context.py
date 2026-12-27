@@ -751,8 +751,9 @@ class Context(object):
             return True
         return False
 
-    # a host name (also "*.example.com"), and a URL path without characters that mean something in a web proxy configuration
-    __HOSTNAME = re.compile(r'^(\*\.)?[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$')
+    # a host name (also "*.example.com") without an empty label ("a..b": the web proxy refuses it as a server name), and a URL path without characters that mean
+    # something in a web proxy configuration
+    __HOSTNAME = re.compile(r'^(?!.*\.\.)(\*\.)?[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$')
     __URL_PATH = re.compile(r"^[A-Za-z0-9._~/:@%+=,-]*$")
     # the path of the ingest baseURL is written between quotation marks like its query: the characters of the query of RFC 3986 clause 3.4 are accepted ("$" and ";" are not)
     __INGEST_PATH = re.compile(r"^[A-Za-z0-9._~/:@%+=,!&'()*-]*$")
