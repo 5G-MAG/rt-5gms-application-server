@@ -8,7 +8,8 @@ import shutil
 import tempfile
 import unittest
 
-from tests.unit.as_rig import RealAS, problem_of
+from rt_5gms_as.oauth_scopes import OPERATION_SCOPES
+from tests.unit.as_rig import ApplicationServer, RealAS, problem_of
 from tests.unit.nginx_rig import chc_dict
 
 HOSTING = '/content-hosting-configurations'
@@ -46,7 +47,7 @@ class OAuthAtM3(RealAS):
     def bearer(response):
         return {'Authorization': 'Bearer ' + response.json()['access_token']}
 
-    def test_4a94f8b20112_outside_capif_the_as_provides_the_authorization_server_that_issues_access_tokens_to_its_clients(self):
+    def test_4a94f8b20112_36a91d13c20b_722deb4b82b8_outside_capif_the_as_provides_the_authorization_server_that_issues_access_tokens_to_its_clients(self):
         # TS 26.501 clause 5.4.3: "When deployed outside the scope of the CAPIF framework [33], the 5GMSd AS may provide the authorization server functionality."
         response = self.token('af', 'af-secret')
         answer = response.json()
@@ -63,7 +64,7 @@ class OAuthAtM3(RealAS):
         # each token is of its own
         self.assertNotEqual(self.token('af', 'af-secret').json()['access_token'], answer['access_token'])
 
-    def test_d58bc224ca18_the_as_is_the_resource_server_that_checks_the_access_token_of_the_client_at_m3(self):
+    def test_d58bc224ca18_36a91d13c20b_722deb4b82b8_the_as_is_the_resource_server_that_checks_the_access_token_of_the_client_at_m3(self):
         # TS 26.501 clause 5.4.3: "In the context of the OAuth 2.0 architecture [35], the 5GMSd AS acts as resource server and the 5GMSd AF acts as client."
         url = TEMPLATES
         # no access token, an access token that the AS did not issue, a token that is no bearer credential: 401 and the challenge of RFC 6750
@@ -83,7 +84,7 @@ class OAuthAtM3(RealAS):
                                              headers={'Content-Type': 'application/vnd.5gmag.content-processing+json'}).status_code, 401)
         self.assertNotIn('needs-token', self.server.m3.get(url, headers=headers).json())
 
-    def test_9428a607d254_the_access_token_obtained_by_the_af_is_presented_in_the_m3_request_and_its_scope_is_checked(self):
+    def test_9428a607d254_d1756844fd6f_the_access_token_obtained_by_the_af_is_presented_in_the_m3_request_and_its_scope_is_checked(self):
         # TS 26.501 clause 5.4.3: "The 5GMSd AF configures the related 5GMSd AS instance(s) via reference point M3d (which may realise CAPIF-2e) to prepare for media ingest
         # for that particular Content Hosting Configuration." with the access token that was obtained before (here the token of the AS, outside CAPIF)
         limited = self.bearer(self.token('limited', 'limited-secret'))
@@ -103,6 +104,31 @@ class OAuthAtM3(RealAS):
         everything = self.bearer(self.token('af', 'af-secret'))
         self.assertEqual(self.server.m3.delete(HOSTING + '/with-token', headers=everything).status_code, 204)
         self.assertEqual(self.server.m4d('as.example.net', '/m4d/oauth1/seg.m4s')[0], 404)
+
+    def test_dd88a2543a8b_access_to_the_configuration_operations_is_authorised_by_oauth_2_0_when_it_is_configured_and_is_open_when_it_is_not(self):
+        # TS 26.501 clause 4.11.2.2: access to the configuration operations of the 5GMS AS at reference point M3 may be authorised by means of the OAuth 2.0 framework of RFC 6749.
+        # The AS of the class has it configured; an AS without the section does not ask for a token
+        open_server = ApplicationServer()
+        self.addCleanup(open_server.stop)
+        self.assertEqual((open_server.m3.get('/certificates').status_code, open_server.m3.get(HOSTING).status_code), (200, 200))
+        self.assertEqual(self.server.m3.get('/certificates').status_code, 401)
+        self.assertEqual(self.server.m3.get('/certificates', headers=self.bearer(self.token('af', 'af-secret'))).status_code, 200)
+
+    def test_216a3360df50_the_scope_of_the_access_token_decides_which_operation_on_which_resource_is_authorised(self):
+        # TS 26.512 clause 6.6.3: based on the content of the access token, the 5GMS AS determines whether the 5GMS AF is authorised to invoke a given configuration operation in
+        # terms of at least the targeted resource and HTTP method, and hence the underlying 5GMS feature. Each operation of the API has a scope of its own; a token with the scope
+        # of one operation lets that one through (and the answer is not 401 or 403) and is refused with 403 at every other method and resource pair
+        self.assertGreaterEqual(len(OPERATION_SCOPES), 21)
+        for _, _, scope in OPERATION_SCOPES:
+            headers = self.bearer(self.token('af', 'af-secret', scope=scope))
+            for method, path, needed in OPERATION_SCOPES:
+                with self.subTest(token=scope, method=method, path=path):
+                    response = self.server.m3.request(method, path.replace('{afResourceId}', 'matrix'), headers=headers)
+                    if needed == scope:
+                        self.assertNotIn(response.status_code, (401, 403), response.text)
+                    else:
+                        self.assertEqual(response.status_code, 403, response.text)
+                        self.assertIn('scope="%s"' % needed, response.headers['www-authenticate'])
 
 
 class GeofenceAtM4d(RealAS):
