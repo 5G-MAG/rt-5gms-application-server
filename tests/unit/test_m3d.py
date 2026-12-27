@@ -413,7 +413,7 @@ class Reporting(unittest.TestCase):
         stamps = [s['sampleTimestamp'][11:19] for s in json.loads(self.af.reports()[0].content)['sessions'][0]['samples']]
         self.assertEqual(stamps, ['22:13:30', '22:13:35', '22:13:40', '22:13:45', '22:13:50'])
 
-    def test_a_reporting_duration_of_zero_gives_a_single_report_at_the_start_offset(self):
+    def test_26f0950f7dc0_a_reporting_duration_of_zero_gives_a_single_report_at_the_start_offset(self):
         # TS 26.510 clause 8.11.3.1: if set to zero, a single report shall be sent at reportingStartOffset
         reporter = self.reporter(config_entry('object', reportingDuration=0))
         self.sample(reporter)
