@@ -773,7 +773,8 @@ class Context(object):
         for distrib in chc.distribution_configurations:
             if distrib.mode == 'PUSH':
                 continue
-            path = urlparse(str(distrib.base_url)).path or '/'
+            # the web proxy matches a location against the decoded request path, so "/m4d/a%7Eb/" and "/m4d/a~b/" are one location
+            path = unquote(urlparse(str(distrib.base_url)).path or '/')
             path = ('' if path.startswith('/') else '/') + path + ('' if path.endswith('/') else '/')
             for name in (distrib.canonical_domain_name, distrib.domain_name_alias):
                 if name is not None:
@@ -784,6 +785,8 @@ class Context(object):
     # something in a web proxy configuration
     __HOSTNAME = re.compile(r'^(?!.*\.\.)(\*\.)?[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$')
     __URL_PATH = re.compile(r"^[A-Za-z0-9._~/:@%+=,-]*$")
+    # the path of a distribution baseURL once decoded (the web proxy matches it as the prefix of a location, which is written without quotation marks)
+    __DECODED_URL_PATH = re.compile(r"^[A-Za-z0-9._~/:@+=,-]*$")
     # the path of the ingest baseURL is written between quotation marks like its query: the characters of the query of RFC 3986 clause 3.4 are accepted ("$" and ";" are not)
     __INGEST_PATH = re.compile(r"^[A-Za-z0-9._~/:@%+=,!&'()*-]*$")
     # RFC 3986 clause 3.4: query = *( pchar / "/" / "?" ), without "$" and ";" (sub-delims) that mean something in the proxy configuration
@@ -908,10 +911,18 @@ class Context(object):
             dpath = urlparse(str(distrib.base_url)).path
             if self.__URL_PATH.match(dpath or '') is None:
                 raise Context.ValueError('The path of the baseURL has no characters that a web proxy configuration could take for syntax', 'distributionConfigurations.baseURL')
+            # the web proxy matches the decoded request path, so the path of the baseURL is the location once its percent-encoded characters are decoded (as the
+            # path of a push ingest baseURL and of an egest baseURL are): the decoded path is what is checked, for the characters that a configuration could
+            # take for syntax (a percent sign that is left is one too) and below for the segments. Implementation choice (the specification is silent): a
+            # decoded path with such a character is refused.
+            decoded = unquote(dpath or '')
+            if self.__DECODED_URL_PATH.match(decoded) is None:
+                raise Context.ValueError('The path of the baseURL has no characters that a web proxy configuration could take for syntax, once its percent-encoded characters are decoded', 'distributionConfigurations.baseURL')
             # the path is the prefix of a location, which the web proxy matches against the request path after merging the repeated slashes: a location with
             # an empty segment is reached by no request (the type of the baseURL resolves the dot segments, so they only arrive here from a value that it did not
-            # parse). Implementation choice (the specification is silent): the path of a baseURL that names a location no request can reach is refused.
-            if '//' in (dpath or '') or any(segment in ('.', '..') for segment in (dpath or '').split('/')):
+            # parse, or as an encoded slash). Implementation choice (the specification is silent): the path of a baseURL that names a location no request can
+            # reach is refused.
+            if '//' in decoded or any(segment in ('.', '..') for segment in decoded.split('/')):
                 raise Context.ValueError('The path of the baseURL has to be made of plain segments (no empty, dot or dot-dot segment)', 'distributionConfigurations.baseURL')
             for cidx, cache in enumerate(distrib.caching_configurations or []):
                 if not self.__regexSafe(cache.url_pattern_filter):

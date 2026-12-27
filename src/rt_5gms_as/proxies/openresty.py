@@ -1022,7 +1022,8 @@ class OpenRestyWebProxy(WebProxyInterface):
                 # implementation choice, text silent, see AS audit O-21 (no CR): only the path of the distribution baseURL is used; its scheme and port are
                 # not (the AS serves at its own ports, TS 26.512 clause 6.0.2.2 names the defaults), and a mismatch does not refuse the configuration
                 base_url = urlparse(str(dc.base_url))
-                m4d_path_prefix = base_url.path
+                # nginx matches a location against the decoded request path (the path of a push ingest baseURL and of an egest baseURL are decoded too)
+                m4d_path_prefix = unquote(base_url.path)
                 if m4d_path_prefix[0] != '/':
                     m4d_path_prefix = '/' + m4d_path_prefix
                 if m4d_path_prefix[-1] != '/':
