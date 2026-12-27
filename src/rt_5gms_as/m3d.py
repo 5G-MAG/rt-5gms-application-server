@@ -122,9 +122,10 @@ def _number(value: Any) -> Optional[float]:
 
 
 def _flag(value: Any) -> Optional[bool]:
-    if value is True or value == '?1':
+    # a String in quotation marks that reads ?1 or ?0 is a String and no Boolean (RFC 8941 clauses 3.3.3 and 3.3.6)
+    if value is True or (_unquoted(value) and value == '?1'):
         return True
-    return False if value == '?0' else None
+    return False if _unquoted(value) and value == '?0' else None
 
 
 def _text(value: Any) -> Optional[str]:
