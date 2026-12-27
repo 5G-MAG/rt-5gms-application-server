@@ -152,7 +152,7 @@ class LocationConfig(unittest.TestCase):
         self.assertNotEqual(a, OpenRestyLocationConfig(FakeContext(), '/m4d/ps/', 'http://o/p/', 'ps', 'x=2'))
         self.assertNotEqual(a, OpenRestyLocationConfig(FakeContext(), '/m4d/ps/', 'http://o/p/', 'ps'))
 
-@unittest.skipUnless(os.access(OPENRESTY, os.X_OK) and os.path.isfile('/usr/local/openresty/nginx/conf/mime.types'), 'no openresty binary')
+@unittest.skipUnless(os.access(OPENRESTY, os.X_OK) and os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(OPENRESTY)), 'conf', 'mime.types')), 'no openresty binary')
 class GeneratedConfiguration(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

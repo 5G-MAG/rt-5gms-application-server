@@ -20,7 +20,7 @@ from rt_5gms_as.openapi_5g.models.application_server_content_publishing_configur
 from rt_5gms_as.proxies.openresty import OpenRestyWebProxy
 
 OPENRESTY = os.environ.get('OPENRESTY_NGINX', '/home/fivegmag/work-5gms-rel19/openresty/nginx/sbin/nginx')
-HAVE_NGINX = os.access(OPENRESTY, os.X_OK) and os.path.isfile('/usr/local/openresty/nginx/conf/mime.types')
+HAVE_NGINX = os.access(OPENRESTY, os.X_OK) and os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(OPENRESTY)), 'conf', 'mime.types'))
 
 CONFIG = '''[DEFAULT]
 log_dir = {d}/log

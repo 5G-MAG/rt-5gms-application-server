@@ -719,7 +719,7 @@ class Configuration(unittest.TestCase):
         self.assertEqual(m3d.samples_socket_path(ctx), '/tmp/x.sock')
 
 
-@unittest.skipUnless(os.access(OPENRESTY, os.X_OK) and os.path.isfile('/usr/local/openresty/nginx/conf/mime.types'), 'no openresty binary')
+@unittest.skipUnless(os.access(OPENRESTY, os.X_OK) and os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(OPENRESTY)), 'conf', 'mime.types')), 'no openresty binary')
 class WebProxyConfiguration(unittest.TestCase):
     def test_nginx_accepts_the_configuration_with_and_without_m3d(self):
         for extra, socket_in_config in (('', False), ('[5gms_as.m3d]\naf_url = http://127.0.0.26:7777\nsamples_socket = {d}/m3d.sock\n', True)):
