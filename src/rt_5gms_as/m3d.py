@@ -404,7 +404,11 @@ class AfClient(object):
             raise AfError('no access token: %s' % err)
         self.__token = answer['access_token']
         # RFC 6749 clause 5.1: expires_in is seconds; renew a little early
-        self.__token_expires = self.__clock() + max(0, int(answer.get('expires_in', 60)) - 10)
+        try:
+            lifetime = int(answer.get('expires_in', 60))
+        except (TypeError, ValueError, OverflowError):
+            lifetime = 60  # implementation choice (the specification is silent): a value that cannot be read counts as one that was not given
+        self.__token_expires = self.__clock() + max(0, lifetime - 10)
         return self.__token
 
     async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
