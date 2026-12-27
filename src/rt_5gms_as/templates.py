@@ -58,11 +58,39 @@ class TemplateStore:
             return body, fh.read()
 
     def put(self, template_id, body, media_type):
-        '''Store a template; return True if it was created or changed, False if identical to what is stored'''
-        if self.get(template_id) == (body, media_type):
+        '''Store a template; return True if it was created or changed, False if identical to what is stored
+
+        The two files are written to files of their own first and renamed after that, so that a write that fails (a disk that is full) leaves the template as
+        it was (implementation choice, the specification is silent about a template that cannot be stored): the media type of the new one with the body of the old
+        one is not a template that anybody sent. A rename that fails after the other one was done puts the old media type back, or removes the new one.
+        '''
+        previous = self.get(template_id)
+        if previous == (body, media_type):
             return False
-        self.__write(self.__type_file(template_id), media_type.encode('utf-8'))
-        self.__write(self.__body_file(template_id), body)
+        type_file, body_file = self.__type_file(template_id), self.__body_file(template_id)
+        type_tmp, body_tmp = self.__temporary(type_file), self.__temporary(body_file)
+        try:
+            self.__write_temporary(type_tmp, media_type.encode('utf-8'))
+            self.__write_temporary(body_tmp, body)
+            os.replace(type_tmp, type_file)
+            try:
+                os.replace(body_tmp, body_file)
+            except OSError:
+                # the media type is the new one and the body is not: the template is not whole, put it back as it was
+                try:
+                    if previous is None:
+                        os.remove(type_file)
+                    else:
+                        self.__write(type_file, previous[1].encode('utf-8'))
+                except OSError:
+                    pass
+                raise
+        finally:
+            for tmp in (type_tmp, body_tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
         return True
 
     def delete(self, template_id):
@@ -72,9 +100,17 @@ class TemplateStore:
         self.__write(self.__destroyed_file, json.dumps(sorted(self.__destroyed)).encode('utf-8'))
 
     @staticmethod
-    def __write(name, data):
+    def __temporary(name):
         # a name that starts with a dot is the name of no identifier (encode_resource_id)
-        tmp = os.path.join(os.path.dirname(name), '.tmp-' + os.path.basename(name))
+        return os.path.join(os.path.dirname(name), '.tmp-' + os.path.basename(name))
+
+    @staticmethod
+    def __write_temporary(tmp, data):
         with open(tmp, 'wb') as fh:
             fh.write(data)
+
+    @classmethod
+    def __write(cls, name, data):
+        tmp = cls.__temporary(name)
+        cls.__write_temporary(tmp, data)
         os.replace(tmp, name)
