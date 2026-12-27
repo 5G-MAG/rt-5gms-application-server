@@ -908,6 +908,11 @@ class Context(object):
             dpath = urlparse(str(distrib.base_url)).path
             if self.__URL_PATH.match(dpath or '') is None:
                 raise Context.ValueError('The path of the baseURL has no characters that a web proxy configuration could take for syntax', 'distributionConfigurations.baseURL')
+            # the path is the prefix of a location, which the web proxy matches against the request path after merging the repeated slashes: a location with
+            # an empty segment is reached by no request (the type of the baseURL resolves the dot segments, so they only arrive here from a value that it did not
+            # parse). Implementation choice (the specification is silent): the path of a baseURL that names a location no request can reach is refused.
+            if '//' in (dpath or '') or any(segment in ('.', '..') for segment in (dpath or '').split('/')):
+                raise Context.ValueError('The path of the baseURL has to be made of plain segments (no empty, dot or dot-dot segment)', 'distributionConfigurations.baseURL')
             for cidx, cache in enumerate(distrib.caching_configurations or []):
                 if not self.__regexSafe(cache.url_pattern_filter):
                     raise Context.ValueError('The urlPatternFilter has to be a regular expression without a quotation mark or line end', f'distributionConfigurations.cachingConfigurations[{cidx}].urlPatternFilter')
