@@ -64,6 +64,7 @@ class FakeAf(object):
         self.sai_status = 200
         self.sai_headers = {'ETag': '"v1"', 'Cache-Control': 'max-age=30'}
         self.valid_token = 'tok-1'
+        self.retry_after = '7'
 
     def handler(self, request):
         self.requests.append(request)
@@ -77,7 +78,7 @@ class FakeAf(object):
             if request.headers.get('if-none-match') == self.sai_headers.get('ETag'):
                 return httpx.Response(304, headers=self.sai_headers)
             return httpx.Response(self.sai_status, json=self.sai_body, headers=self.sai_headers)
-        return httpx.Response(self.report_status, headers={'Retry-After': '7'} if self.report_status == 503 else {})
+        return httpx.Response(self.report_status, headers=[(b'Retry-After', self.retry_after.encode('utf-8'))] if self.report_status == 503 else {})
 
     def transport(self):
         return httpx.MockTransport(self.handler)
@@ -528,6 +529,24 @@ class Reporting(unittest.TestCase):
         self.clock.now += 100
         run(reporter.flush())
         self.assertEqual(len(self.af.reports()), 2)
+
+    def test_a_retry_after_that_is_not_a_number_of_seconds_is_the_default_delay(self):
+        # TS 26.510 clause 5.3.5.2: the Retry-After header field of the 503 is optional; the value of a date, or one that is not made of the digits 0 to 9
+        # ("\u00b2" is a digit for str.isdigit but not for int), gives the delay that is used when there is none (implementation choice, the specification is silent)
+        for value in ('Wed, 21 Oct 2026 07:28:00 GMT', '\u00b2', '1\u00b2', '-5', '', '1.5'):
+            with self.subTest(retry_after=value):
+                self.af.requests.clear()
+                reporter = self.reporter(config_entry('object'))
+                self.af.report_status = 503
+                self.af.retry_after = value
+                self.sample(reporter, sid='s-' + str(abs(hash(value))))
+                self.clock.now += 61
+                run(reporter.flush())
+                self.assertEqual(len(self.af.reports()), 1)
+                self.clock.now += m3d.RETRY_SECONDS + 1
+                self.af.report_status = 200
+                run(reporter.flush())
+                self.assertEqual(len(self.af.reports()), 2)
 
     def test_a_report_that_the_af_acknowledges_is_not_a_refusal_whichever_success_code_it_uses(self):
         # TS 26.510 clause 5.3.5.2 gives 200 (and 202), the response table of the OpenAPI definition 204 for a processed report

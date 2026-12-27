@@ -729,7 +729,7 @@ class MetricsReporter(object):
         if status == 503:
             # the AF cannot take it now: stored and sent again later, as the Retry-After header field says if it does
             after = response.headers.get('retry-after', '')
-            self.__later(now + (int(after) if after.isdigit() else RETRY_SECONDS), url, body, tries)
+            self.__later(now + (int(after) if after.isascii() and after.isdigit() else RETRY_SECONDS), url, body, tries)
             return
         self.__log.warning('Metrics report to %s refused with %d', url, status)
         if status == 403:
