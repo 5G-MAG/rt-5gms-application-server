@@ -19,11 +19,23 @@ import unittest
 from rt_5gms_as.context import Context
 from rt_5gms_as.proxies.openresty import OpenRestyServerConfig
 from tests.unit.as_rig import ApplicationServer, RealAS
-from tests.unit.nginx_rig import chc_dict, free_port
+from tests.unit.nginx_rig import OPENRESTY, chc_dict, free_port
 from tests.unit.pem_support import HAVE_OPENSSL
 from tests.unit.test_rows_certificates_m3 import CERTS, PEM, TlsAtM4d, bundle, der
 
 PUSH_INTERFACE_2 = 'http://dashif.org/ingest/v1.2/interface-2'
+
+
+def _quic_available():
+    '''Whether this machine can run the QUIC test: the openssl program has a QUIC client (3.2 or later) and the web proxy is built with the HTTP/3 module'''
+    if not HAVE_OPENSSL:
+        return False
+    try:
+        client = subprocess.run(['openssl', 's_client', '-help'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20).stdout.decode('utf-8', 'replace')
+        proxy = subprocess.run([OPENRESTY, '-V'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20).stdout.decode('utf-8', 'replace')
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return '-quic' in client and '--with-http_v3_module' in proxy
 HOSTING = '/content-hosting-configurations'
 
 
@@ -107,6 +119,7 @@ class EndpointsOfTheAs(RealAS):
                 break
         return text, errors
 
+    @unittest.skipUnless(_quic_available(), 'needs the QUIC client of openssl 3.2 or later and a web proxy with the HTTP/3 module')
     def test_9dc961c780bf_the_as_exposes_http_3_endpoints_where_quic_has_a_tls_1_3_handshake_for_the_service_locations_with_a_certificate(self):
         # TS 26.512 clause 6.2.1.2: implementations of the 5GMS AS should expose HTTP/3 endpoints at reference point M4. In HTTP/3, the QUIC protocol or its multipath variant may be
         # used for transport, and in both cases TLS is used for the initial handshake and key exchange. With the option http3 the service location with a certificate has a QUIC
