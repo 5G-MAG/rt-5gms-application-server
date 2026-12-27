@@ -105,6 +105,16 @@ class Provisioned(object):
         return 'http://%s%s%s' % (self.host, self.prefix, path)
 
 
+def problem_of(case, response, status):
+    '''The answer is a ProblemDetails document (TS 29.571 clause 5.2.4.1, as clause 7.1.7 of TS 26.510 asks) of the status'''
+    case.assertEqual(response.status_code, status, response.text)
+    case.assertTrue(response.headers['content-type'].startswith('application/problem+json'), response.headers['content-type'])
+    document = response.json()
+    case.assertEqual(document['status'], status)
+    case.assertTrue(document['title'])
+    return document
+
+
 @unittest.skipUnless(HAVE_NGINX, 'no openresty binary')
 class RealAS(unittest.TestCase):
     '''One AS (child process) and one mock origin for the class; each test provisions its own Content Hosting Configuration at a path of its own'''
@@ -130,11 +140,11 @@ class RealAS(unittest.TestCase):
     def setUp(self):
         self.origin.log.clear()
 
-    def provision(self, expect=201, host='as.example.net', rid=None, **kwargs):
-        '''POST of a Content Hosting Configuration (chc_dict of the rig with the keyword arguments) at a prefix of its own; the answer has to be the status expect'''
+    def provision(self, expect=201, host='as.example.net', rid=None, below='', **kwargs):
+        '''POST of a Content Hosting Configuration (chc_dict of the rig with the keyword arguments) at a prefix of its own (with the path segments below, if given); the answer has to be the status expect'''
         number = next(_NUMBER)
         rid = rid or 'chc%d' % number
-        prefix = '/m4d/p%d/' % number
+        prefix = '/m4d/p%d/%s' % (number, below)
         body = chc_dict(self.origin.port, host=host, prefix=prefix, **kwargs)
         response = self.server.m3.post('/content-hosting-configurations/' + rid, json=body)
         self.assertEqual(response.status_code, expect, response.text)

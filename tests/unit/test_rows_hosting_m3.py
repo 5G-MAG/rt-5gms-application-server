@@ -8,7 +8,7 @@ import unittest
 
 import yaml
 
-from tests.unit.as_rig import ApplicationServer, RealAS
+from tests.unit.as_rig import ApplicationServer, RealAS, problem_of
 from tests.unit.nginx_rig import HAVE_NGINX
 
 SPECS = os.path.expanduser('~/.local/share/standards/3gpp/Rel-19/TS_26.512/19.3.0')
@@ -21,16 +21,6 @@ def yaml_operations():
     with open(os.path.join(SPECS, 'TS26512_Mas_Configuration_ContentHosting.yaml')) as fh:
         document = yaml.safe_load(fh)
     return {(path, method): operation for path, item in document['paths'].items() for method, operation in item.items() if isinstance(operation, dict)}
-
-
-def problem_of(case, response, status):
-    '''The answer is a ProblemDetails document (TS 29.571 clause 5.2.4.1, as clause 7.1.7 of TS 26.510 asks) of the status'''
-    case.assertEqual(response.status_code, status, response.text)
-    case.assertTrue(response.headers['content-type'].startswith('application/problem+json'), response.headers['content-type'])
-    document = response.json()
-    case.assertEqual(document['status'], status)
-    case.assertTrue(document['title'])
-    return document
 
 
 class HostingApi(RealAS):

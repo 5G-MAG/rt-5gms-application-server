@@ -497,8 +497,10 @@ class OpenRestyLocationConfig(object):
         else:
             # remove '$' as we need to match entire URL path in nginx
             rule_regex = rule_regex[:-1]
-        # the leaf, with its fragment and query
-        rule_regex = rule_regex + '(?<m4d_path_leaf>[^/]*(?:#[^?/]*)?(?:\\?.*)?)$'
+        # the leaf, with its fragment and query. It starts right after a slash, the final one, so that the pattern is matched against the path up to and including
+        # the final "/" and cannot match a part of the leaf (table 8.8.3.1-1 of TS 26.510: the leaf path element is excluded from the comparison): a pattern
+        # such as ^/v1/.* gives the leaf back, and a pattern that needs a part of the leaf does not match
+        rule_regex = rule_regex + '(?<=/)(?<m4d_path_leaf>[^/]*(?:#[^?/]*)?(?:\\?.*)?)$'
         replace = replace + '${m4d_path_leaf}'
 
         return (rule_regex, replace)

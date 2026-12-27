@@ -56,6 +56,15 @@ class MapPath(unittest.TestCase):
         self.assertEqual(self.map(rules, '/live1/v1/seg.cmfv', '/live1/asset/v1/seg.cmfv', '/live1/v2/seg.cmfv'),
                          ['video/seg.cmfv', 'asset/video/seg.cmfv', 'v2/seg.cmfv'])
 
+    def test_the_leaf_is_excluded_from_the_comparison_so_that_it_is_given_back_after_a_wildcard_and_never_matched(self):
+        # table 8.8.3.1-1 of TS 26.510: the pattern is compared with the path up to and including the final slash ("Any leaf path element following the final / shall be
+        # excluded from this comparison")
+        self.assertEqual(self.map(rules_of('/live1/', ('^/a/.*', '/x/')), '/live1/a/b/seg.cmfv'), ['x/seg.cmfv'])
+        self.assertEqual(self.map(rules_of('/live1/', ('/b/.*', '/x/')), '/live1/a/b/seg.cmfv'), ['a/x/seg.cmfv'])
+        for pattern in (r'^/a/b/seg\.cmfv$', '^/a/b/seg', 'b/seg.cmfv', 'seg'):
+            with self.subTest(pattern):
+                self.assertEqual(self.map(rules_of('/live1/', (pattern, '/x/')), '/live1/a/b/seg.cmfv'), ['a/b/seg.cmfv'])
+
     def test_a_reference_to_a_group_names_the_group_of_the_pattern_as_it_is_written(self):
         rules = rules_of('/live1/', ('v1/([a-z]+)/([0-9]+)/', 'video/$2/$1/'))
         self.assertEqual(self.map(rules, '/live1/v1/abc/42/seg.cmfv'), ['video/42/abc/seg.cmfv'])

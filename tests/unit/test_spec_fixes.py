@@ -26,7 +26,8 @@ HAVE_NGINX = os.access(OPENRESTY, os.X_OK) and os.path.isfile(os.path.join(os.pa
 def apply_rewrite(rule, path):
     '''What nginx does with a generated rewrite rule (the named group of PCRE written as ${name} in the replacement)'''
     regex, replace = rule
-    match = re.match(regex.replace('(?<', '(?P<'), path)
+    # (a named group of PCRE is (?<name>...) and (?<=...) is a lookbehind, which Python writes the same way)
+    match = re.match(re.sub(r'\(\?<(?![=!])', '(?P<', regex), path)
     if match is None:
         return None
     replace = re.sub(r'\$\{(\w+)\}', lambda m: match.group(m.group(1)), replace)
