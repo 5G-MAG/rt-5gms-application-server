@@ -240,6 +240,36 @@ class InvokerTest(unittest.TestCase):
             run(client.request('GET', client.sai_url('ext-1')))
         self.assertEqual(f.af.requests, [])
 
+    def test_a_core_function_url_that_httpx_cannot_parse_is_a_failed_request_and_not_an_exception_of_httpx(self):
+        # httpx.InvalidURL is not an httpx.HTTPError: it went out of the invoker as it is
+        f = self.fixture()
+        f.config.core_url = 'https://[::1/capif'
+        with self.assertRaises(capif_invoker.CapifInvokerError):
+            run(f.invoker.access_token(AF))
+        self.assertEqual(f.ccf.requests, [])
+        client = m3d.AfClient(AF, transport=httpx.MockTransport(f.route), capif=f.invoker)
+        with self.assertRaises(m3d.AfError):
+            run(client.request('GET', client.sai_url('ext-1')))
+
+    def test_an_api_root_that_httpx_cannot_parse_is_a_failed_step_of_the_invoker(self):
+        # the apiRoot of the AF (the af_url of the configuration of M3d) names the API exposing function to discover
+        f = self.fixture()
+        for api_root in ('http://[::1/x', 'http://af.example:abc/', 'http://af\x00.example/'):
+            with self.subTest(api_root=api_root):
+                with self.assertRaises(capif_invoker.CapifInvokerError):
+                    run(f.invoker.access_token(api_root))
+                client = m3d.AfClient(api_root, transport=httpx.MockTransport(f.route), capif=f.invoker)
+                with self.assertRaises(m3d.AfError):
+                    run(client.request('GET', client.sai_url('ext-1')))
+        self.assertEqual(f.af.requests, [])
+
+    def test_an_aef_profile_with_a_domain_name_that_httpx_cannot_parse_is_a_discovery_answer_that_is_not_what_the_api_defines(self):
+        f = self.fixture()
+        f.ccf.published['api-9']['aefProfiles'][0]['domainName'] = 'af.example:abc'
+        with self.assertRaises(capif_invoker.CapifInvokerError):
+            run(f.invoker.access_token(AF))
+        self.assertEqual(f.af.requests, [])
+
 
 if __name__ == '__main__':
     unittest.main()

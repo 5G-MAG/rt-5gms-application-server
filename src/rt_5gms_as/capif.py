@@ -231,7 +231,8 @@ class M3Registration(object):
             if body is None:
                 return await self.__http.request(method, url)
             return await self.__http.request(method, url, content=json.dumps(body), headers={'Content-Type': 'application/json'})
-        except httpx.HTTPError as err:
+        except (httpx.HTTPError, httpx.InvalidURL) as err:
+            # httpx.InvalidURL (an address that httpx cannot parse) is not an httpx.HTTPError
             self.__log.warning('CAPIF: %s %s failed: %s', method, url, err)
             return None
 

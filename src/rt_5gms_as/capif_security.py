@@ -78,7 +78,8 @@ class AefSecurity(object):
         url = '%s/capif-security/v1/trustedInvokers/%s' % (self.__config.core_url, urllib.parse.quote(invoker_id, safe=''))
         try:
             response = await self.__http.get(url, params={'authenticationInfo': 'true'})
-        except httpx.HTTPError:
+        except (httpx.HTTPError, httpx.InvalidURL):
+            # httpx.InvalidURL (an address that httpx cannot parse) is not an httpx.HTTPError
             return 503, 'The CAPIF core function did not give the credentials of the API invoker'
         if response.status_code == 200:
             try:

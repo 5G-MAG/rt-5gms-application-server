@@ -66,6 +66,13 @@ class SecurityTest(unittest.TestCase):
         self.assertEqual(self.post(CHECK, {'apiInvokerId': 'inv-4', 'supportedFeatures': '0'}).status_code, 503)
         self.assertFalse(self.provider.security.credentials_known('inv-4'))
 
+    def test_a_core_function_url_that_httpx_cannot_parse_is_a_core_function_that_gave_nothing(self):
+        # httpx.InvalidURL is not an httpx.HTTPError: it went out of the handler of check-authentication
+        self.config.core_url = 'http://[::1/capif'
+        self.assertEqual(self.post(CHECK, {'apiInvokerId': 'inv-5', 'supportedFeatures': '0'}).status_code, 503)
+        self.assertFalse(self.provider.security.credentials_known('inv-5'))
+        self.assertEqual(self.ccf.requests, [])
+
     def test_72da2359668d_a_request_that_is_not_a_check_authentication_request_is_refused(self):
         for body in ({'supportedFeatures': '0'}, {'apiInvokerId': 'inv-1'}, {'apiInvokerId': '', 'supportedFeatures': '0'}, {'apiInvokerId': 'inv-1', 'supportedFeatures': 'xyz'}):
             response = self.post(CHECK, body)

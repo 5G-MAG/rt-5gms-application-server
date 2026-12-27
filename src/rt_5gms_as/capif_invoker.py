@@ -120,7 +120,8 @@ class CapifInvoker(object):
     async def __call(self, client: httpx.AsyncClient, what: str, method: str, url: str, **kwargs: Any) -> httpx.Response:
         try:
             return await client.request(method, url, **kwargs)
-        except httpx.HTTPError as err:
+        except (httpx.HTTPError, httpx.InvalidURL) as err:
+            # httpx.InvalidURL (an address that httpx cannot parse) is not an httpx.HTTPError
             raise CapifInvokerError('%s failed: %s' % (what, err))
 
     def __core(self, path: str) -> str:
@@ -199,7 +200,10 @@ class CapifInvoker(object):
 
     async def __discover(self, aef_api_root: str) -> str:
         '''Discover_Service_API: the identifier of the API exposing function that serves the API at the apiRoot'''
-        target = httpx.URL(aef_api_root)
+        try:
+            target = httpx.URL(aef_api_root)
+        except httpx.InvalidURL as err:
+            raise CapifInvokerError('The apiRoot of the API exposing function [%s] is not a URL: %s' % (aef_api_root, err))
         port = target.port or (443 if target.scheme == 'https' else 80)
         params = {'api-invoker-id': self.__invoker_id, 'api-name': self.__api_name, 'api-version': 'v1'}
         response = await self.__call(self.__mutual, 'The discovery', 'GET', self.__core('/service-apis/v1/allServiceAPIs'), params=params)
@@ -214,7 +218,7 @@ class CapifInvoker(object):
                     for host, profile_port, prefix in _addresses(profile):
                         if (profile_port or port) == port and _same_host(host, target.host) and prefix == target.path.rstrip('/') and profile.get('aefId'):
                             return profile['aefId']
-        except (ValueError, AttributeError, TypeError):
+        except (ValueError, AttributeError, TypeError, httpx.InvalidURL):
             raise CapifInvokerError('The discovery answer of the CAPIF core function is not what the API defines')
         raise CapifInvokerError('The CAPIF core function discovered no AEF of the %s API at %s' % (self.__api_name, aef_api_root))
 

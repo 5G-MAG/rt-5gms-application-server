@@ -103,6 +103,24 @@ class RegistrationTest(unittest.TestCase):
         self.assertEqual(f.sleeps, [30])
         self.assertEqual(f.provider.aef_id, 'aef-1')
 
+    def test_a_core_function_url_that_httpx_cannot_parse_is_a_failed_try_and_the_registration_is_tried_again(self):
+        # httpx.InvalidURL is not an httpx.HTTPError: it ended the task of the registration, which then was never tried again
+        class Stop(Exception):
+            pass
+        f = self.fixture
+        f.config.core_url = 'http://[::1/capif'
+        sleeps = []
+
+        async def sleep(seconds):
+            sleeps.append(seconds)
+            raise Stop()
+        registration = capif.M3Registration(f.config, f.provider, ('ipv4Addr', '192.0.2.7', 7777), transport=f.ccf.transport(), sleep=sleep)
+        with self.assertRaises(Stop):
+            run(self.started(registration))
+        self.assertEqual(sleeps, [30])
+        self.assertEqual(f.ccf.requests, [])
+        self.assertFalse(registration.registered())
+
     def test_72da2359668d_a_publication_that_failed_is_tried_again_without_registering_again(self):
         f = self.fixture
         f.ccf.fail[('POST', '/capif/published-apis')] = 500
