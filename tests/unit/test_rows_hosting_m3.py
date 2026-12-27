@@ -2,6 +2,7 @@
 # Content Hosting Configuration API of the AS: TS 26.512 V19.3.0 clauses 4.5.4 and 9.4 and the OpenAPI file TS26512_Mas_Configuration_ContentHosting.yaml. Each test
 # carries the identifiers of the requirement rows that it proves.
 # License: 5G-MAG Public License (v1.0)
+import http.client
 import os
 import time
 import unittest
@@ -238,6 +239,36 @@ class HostingApi(RealAS):
         # the signalled time is the one that is left of the maxAge of the rule (the resource was ingested before): a value of the new rule is far above the old 42
         left = int(self.m4d(svc, 'other.bin')[1]['cache-control'].split('=')[1])
         self.assertTrue(250 < left <= 300, left)
+
+    def test_67fd3cb653db_4a0023f8cb36_fcbcd56f6666_the_as_allocates_the_m2d_and_m4d_resources_of_a_configuration_and_names_the_resource_to_the_af(self):
+        # TS 26.501 clause 5.1: interactions between a 5GMSd AF and a 5GMSd AS (M3d interactions) take place for content hosting configuration, including 5GMS Ingest (M2d) and
+        # Media Streaming (M4d) resource reservations; the 5GMSd AS allocates M2d and M4d resources and communicates resource identifiers back to the 5GMSd AF (step 2: by
+        # providing a Content Hosting Configuration, the 5GMSd AS provides resource identifiers for the allocated resources). A configuration with ingest by push: the ingest
+        # resource (the base URL at M2d) takes what an encoder sends and the distribution resource (at M4d) serves it; the answer names the resource that was created. When the
+        # configuration is destroyed both resources are released
+        host = 'ingest.alloc.example.net'
+        svc = self.provision(rid='allocated', protocol='http://dashif.org/ingest/v1.2/interface-1', ingest={'mode': 'PUSH', 'baseURL': 'http://%s/live/' % host})
+        self.assertEqual(svc.response.headers['location'], str(self.server.m3.base_url).rstrip('/') + HOSTING + '/allocated')
+        self.assertIn('allocated', self.server.m3.get(HOSTING).json())
+        self.assertEqual(self.m4d(svc, 'pushed.m4s')[0], 404)
+
+        def push(path, body):
+            conn = http.client.HTTPConnection('127.0.0.1', self.server.http_port, timeout=10)
+            conn.request('PUT', path, body=body, headers={'Host': host})
+            status = conn.getresponse().status
+            conn.close()
+            return status
+        self.assertEqual(push('/live/pushed.m4s', b'pushed'), 200)
+        self.assertEqual(self.m4d(svc, 'pushed.m4s')[0::2], (200, b'pushed'))
+        # a pull configuration has its distribution resource at M4d and its ingest from the origin; both are allocated by the same operation
+        pull = self.provision(rid='allocated-pull')
+        self.assertEqual(pull.response.headers['location'], str(self.server.m3.base_url).rstrip('/') + HOSTING + '/allocated-pull')
+        self.assertEqual(self.m4d(pull, 'seg.m4s')[0::2], (200, b'segment'))
+        # released with the configuration
+        self.assertEqual(self.server.m3.delete(HOSTING + '/allocated').status_code, 204)
+        self.assertEqual(self.m4d(svc, 'pushed.m4s')[0], 404)
+        self.assertNotIn(push('/live/pushed-again.m4s', b'x'), (200, 201, 204))
+        self.assertEqual(self.m4d(svc, 'pushed-again.m4s')[0], 404)
 
 
 if __name__ == '__main__':
