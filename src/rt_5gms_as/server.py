@@ -574,10 +574,15 @@ class M3Server:
             self.__gone_or_missing(request, store.wasDestroyed(afResourceId), 'Content Preparation Template')
         payload, media_type = await self.__template_payload(request)
         ctx.appLog().info("Updating content preparation template %s..."%afResourceId)
+        previous = store.get(afResourceId)
         if not store.put(afResourceId, payload, media_type):
             raise NoProblemException(status_code=204, media_type='application/json')
         # a distribution that refers to the template is served with the new processing from the reload of the web proxy
         if ctx.isContentPreparationTemplateInUse(afResourceId) and not await self.__reload(ctx, 'Content Preparation Template %s' % afResourceId):
+            # the replacement is not kept (implementation choice, the specification is silent: as for the Content Hosting Configuration, the state is the one
+            # immediately before the operation), or every later reload would use the template that the web proxy could not use
+            store.put(afResourceId, *previous)
+            await self.__reload(ctx, 'Content Preparation Template %s' % afResourceId)
             raise ProblemException(status_code=500, title='Internal Server Error', detail='The web proxy cannot apply the Content Preparation Template', instance=request.url.path)
         raise NoProblemException(status_code=200, media_type='application/json')
 

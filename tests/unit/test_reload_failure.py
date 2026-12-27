@@ -201,6 +201,40 @@ class ReloadFailure(unittest.TestCase):
         self.assertEqual(proxy.reloads, 0)
         self.assertEqual(self.ctx.certificateContents('k1'), crlf)
 
+    def put_template(self, body, media_type='application/vnd.5gmag.content-processing+json'):
+        async def read():
+            return body
+        req = request('/content-preparation-templates/t1', media_type)
+        req.body = read
+        return self.outcome(self.server.replace_content_preparation_template, 't1', None, request=req)[0]
+
+    def use_template(self, old):
+        # a Content Hosting Configuration refers to the template, so that a change of the template is a change of what the web proxy serves
+        self.ctx.contentPreparationTemplates().put('t1', old, 'application/vnd.5gmag.content-processing+json')
+        used = chc()
+        used.distribution_configurations[0].content_preparation_template_id = 't1'
+        self.ctx.addContentHostingConfiguration('c1', used)
+
+    def test_template_replace_with_a_reload_that_is_not_applied_is_500_and_keeps_the_previous_template(self):
+        # clause 4.5.3.5: 200 only "if the operation is successful"; a template that the web proxy cannot use is not kept, as for a Content Hosting Configuration
+        old = b'{"replacements": [{"find": "a", "replace": "b"}]}'
+        self.use_template(old)
+        for result in self.FAILURES:
+            with self.subTest(result=result):
+                proxy = self.proxy(result)
+                self.assertEqual(self.put_template(b'{"replacements": [{"find": "c", "replace": "d"}]}'), 500)
+                self.assertEqual(self.ctx.contentPreparationTemplates().get('t1'), (old, 'application/vnd.5gmag.content-processing+json'))
+                # the proxy is told the state of before again
+                self.assertEqual(proxy.reloads, 2)
+
+    def test_template_replace_with_an_applied_reload_is_200_and_keeps_the_new_template(self):
+        self.use_template(b'{"replacements": []}')
+        proxy = self.proxy(True)
+        new = b'{"replacements": [{"find": "c", "replace": "d"}]}'
+        self.assertEqual(self.put_template(new), 200)
+        self.assertEqual(self.ctx.contentPreparationTemplates().get('t1')[0], new)
+        self.assertEqual(proxy.reloads, 1)
+
 
 class ReloadAndWait(unittest.TestCase):
     '''reloadAndWait of the nginx proxy: True only once the worker processes of the old configuration are replaced'''
