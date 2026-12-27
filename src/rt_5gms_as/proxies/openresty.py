@@ -464,14 +464,13 @@ class OpenRestyLocationConfig(object):
         # Python regex uses Perl like syntax so check the regex by compiling in
         # Python.
         try:
-            compiled_regex = regex.compile(rule_regex)
+            regex.compile(rule_regex)
         except regex.error as e:
             self.__context.appLog().error("Error in request_pattern: %s", traceback.format_exc())
             return (None,None)
 
-        # Get number of bracketed expressions for back-references from regex
-        brackets = compiled_regex.groups
-
+        # the pattern is compiled above only to see that it is a regular expression: the groups that the AS adds to the rule are named (the head, and the two
+        # below), as nginx reads one digit after a dollar sign ($10 is $1 and a zero) and a pattern of seven or more groups would put them above $9
         if rule_regex[0] == '^':
             # the pattern is relative to the service location (the baseURL of the distribution), which the request URI carries in front
             location = self.path_prefix[:-1]
@@ -491,16 +490,16 @@ class OpenRestyLocationConfig(object):
             # one number higher there: $1 of the mappedPath is the first group of the pattern, which is $2 of the rule (implementation choice, the
             # specification names no reference to a group; Context refuses $9 here, which nginx cannot name once it is shifted)
             replace = '${m4d_path_head}' + regex.sub(r'\$([1-9])', lambda match: '$' + str(int(match.group(1)) + 1), replace)
-            brackets += 1
         if rule_regex[-1] != '$':
-            rule_regex = rule_regex + '([^?#]*/)?'
-            replace = replace + '$%i'%(brackets+1)
-            brackets += 1
+            # the path segments after the matched portion up to the final "/" (the group is always in the match, empty if there are none)
+            rule_regex = rule_regex + '(?<m4d_path_dir>(?:[^?#]*/)?)'
+            replace = replace + '${m4d_path_dir}'
         else:
             # remove '$' as we need to match entire URL path in nginx
             rule_regex = rule_regex[:-1]
-        rule_regex = rule_regex + '([^/]*(?:#[^?/]*)?(?:\\?.*)?)$'
-        replace = replace + '$%i'%(brackets+1)
+        # the leaf, with its fragment and query
+        rule_regex = rule_regex + '(?<m4d_path_leaf>[^/]*(?:#[^?/]*)?(?:\\?.*)?)$'
+        replace = replace + '${m4d_path_leaf}'
 
         return (rule_regex, replace)
 

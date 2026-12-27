@@ -63,6 +63,15 @@ class MapPath(unittest.TestCase):
         rules = rules_of('/live1/', ('^/v1/([a-z]+)/([0-9]+)/', '/video/$2/$1/'))
         self.assertEqual(self.map(rules, '/live1/v1/abc/42/seg.cmfv'), ['video/42/abc/seg.cmfv'])
 
+    def test_a_pattern_with_many_groups_is_applied_whatever_the_number_of_its_groups(self):
+        # the groups that the AS adds to the rule have no number above nine (nginx reads $10 as $1 followed by a zero)
+        for count in (6, 7, 8, 9, 12):
+            groups = '(a)' * count
+            rules = rules_of('/live1/', ('v1/' + groups + '/', 'x/$1/'), ('^/w1/' + groups + '/', '/y/$1/'), ('^/z1/' + groups + '/$', '/z/$1/'))
+            with self.subTest(count=count):
+                self.assertEqual(self.map(rules, '/live1/v1/' + 'a' * count + '/d/seg.cmfv', '/live1/w1/' + 'a' * count + '/d/seg.cmfv', '/live1/z1/' + 'a' * count + '/'),
+                                 ['x/a/d/seg.cmfv', 'y/a/d/seg.cmfv', 'z/a/'])
+
     def test_the_query_and_the_leaf_are_kept_and_the_first_rule_that_matches_applies(self):
         rules = rules_of('/live1/', ('a/', 'first/'), ('v1/', 'second/'), ('v1/', 'third/'))
         self.assertEqual(self.map(rules, '/live1/v1/seg.cmfv', '/live1/a/v1/seg.cmfv', '/live1/x/seg.cmfv'), ['second/seg.cmfv', 'first/v1/seg.cmfv', 'x/seg.cmfv'])

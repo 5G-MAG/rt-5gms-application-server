@@ -30,7 +30,8 @@ def apply_rewrite(rule, path):
     if match is None:
         return None
     replace = re.sub(r'\$\{(\w+)\}', lambda m: match.group(m.group(1)), replace)
-    return re.sub(r'\$(\d+)', lambda m: match.group(int(m.group(1))), replace)
+    # nginx reads one digit after the dollar sign ($10 is $1 followed by a zero)
+    return re.sub(r'\$([1-9])', lambda m: match.group(int(m.group(1))), replace)
 
 
 class PathRewriteRules(unittest.TestCase):
@@ -62,6 +63,21 @@ class PathRewriteRules(unittest.TestCase):
         locn = self.location(('v1/([a-z]+)/([0-9]+)/', 'video/$2/$1/'), ('^/w1/([a-z]+)/', '/audio/$1/'))
         self.assertEqual(apply_rewrite(locn.rewrite_rules[0], '/m4d/ps/v1/abc/42/1.m4s'), '/m4d/ps/video/42/abc/1.m4s')
         self.assertEqual(apply_rewrite(locn.rewrite_rules[1], '/m4d/ps/w1/abc/1.m4s'), '/m4d/ps/audio/abc/1.m4s')
+
+    def test_the_groups_that_the_as_adds_to_a_rule_do_not_have_a_number_above_nine(self):
+        # nginx names $1 to $9 only, and reads $10 as $1 followed by a zero: a pattern of seven groups (eight with a caret) had a group of the AS at $10
+        for count in (1, 6, 7, 8, 9, 12):
+            groups = '(a)' * count
+            locn = self.location(('v1/' + groups + '/', 'x/$1/'), ('^/v1/' + groups + '/', '/x/$1/'), ('^/v1/' + groups + '/$', '/x/$1/'), ('w1/' + groups + '/$', 'y/$1/'))
+            for regex, replace in locn.rewrite_rules:
+                with self.subTest(count=count, replace=replace):
+                    self.assertIsNone(re.search(r'\$[0-9]{2}', replace))
+
+    def test_a_pattern_with_many_groups_leaves_the_leaf_and_the_rest_of_the_path_as_they_were(self):
+        groups = '(a)' * 8
+        locn = self.location(('v1/' + groups + '/', 'x/$1/'), ('^/w1/' + groups + '/', '/x/$1/'))
+        self.assertEqual(apply_rewrite(locn.rewrite_rules[0], '/m4d/ps/v1/aaaaaaaa/d/e/1.m4s?q=1'), '/m4d/ps/x/a/d/e/1.m4s?q=1')
+        self.assertEqual(apply_rewrite(locn.rewrite_rules[1], '/m4d/ps/w1/aaaaaaaa/d/e/1.m4s?q=1'), '/m4d/ps/x/a/d/e/1.m4s?q=1')
 
     def test_the_replacement_does_not_use_the_braced_number_that_nginx_reads_as_a_variable(self):
         locn = self.location(('a/', '/first/'), ('^/b/', '1/'))

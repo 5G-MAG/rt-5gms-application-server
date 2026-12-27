@@ -115,6 +115,22 @@ class Served(unittest.TestCase):
         self.assertEqual(self.served('v1/([a-z]+)/([0-9]+)/', 'video/$2/$1/', '/m4d/ps1/v1/abc/42/seg.m4s', '/media/video/42/abc/seg.m4s'),
                          (200, ['/media/video/42/abc/seg.m4s']))
 
+    def test_a_pattern_with_many_groups_is_served_whatever_the_number_of_its_groups(self):
+        # nginx reads $10 as $1 followed by a zero, so the rule has to name the groups that the AS adds behind the pattern (the rest of the path up to the leaf,
+        # and the leaf) in a form that has no number: seven groups without ^ and eight with ^ were the first that gave a wrong path to the origin
+        for count in (6, 7, 8, 9, 12):
+            groups = ''.join('(%s)' % letter for letter in 'abcdefghijkl'[:count])
+            for pattern, mapped, request, origin_path in (
+                    ('v1/%s/' % groups, 'x/$%d/' % min(count, 8), '/m4d/ps1/v1/%s/dir/seg.m4s' % 'abcdefghijkl'[:count], '/media/x/%s/dir/seg.m4s' % 'abcdefghijkl'[min(count, 8) - 1]),
+                    ('^/v1/%s/' % groups, '/x/$%d/' % min(count, 9), '/m4d/ps1/v1/%s/dir/seg.m4s' % 'abcdefghijkl'[:count], '/media/x/%s/dir/seg.m4s' % 'abcdefghijkl'[min(count, 9) - 1]),
+                    ('^/v1/%s/$' % groups, '/x/$%d/' % min(count, 9), '/m4d/ps1/v1/%s/seg.m4s' % 'abcdefghijkl'[:count], '/media/x/%s/seg.m4s' % 'abcdefghijkl'[min(count, 9) - 1])):
+                with self.subTest(pattern=pattern, mapped=mapped):
+                    self.assertEqual(self.served(pattern, mapped, request, origin_path), (200, [origin_path]))
+
+    def test_a_query_and_a_fragment_follow_the_leaf_of_a_pattern_with_many_groups(self):
+        groups = '(a)(b)(c)(d)(e)(f)(g)(h)'
+        self.assertEqual(self.served('^/v1/%s/' % groups, '/x/$8/', '/m4d/ps1/v1/abcdefgh/seg.m4s?a=1&b=2', '/media/x/h/seg.m4s'), (200, ['/media/x/h/seg.m4s?a=1&b=2']))
+
     def test_a_reference_to_a_group_of_a_pattern_that_starts_with_a_caret_is_as_before(self):
         self.assertEqual(self.served('^/v1/([a-z]+)/([0-9]+)/', '/video/$2/$1/', '/m4d/ps1/v1/abc/42/seg.m4s', '/media/video/42/abc/seg.m4s'),
                          (200, ['/media/video/42/abc/seg.m4s']))
