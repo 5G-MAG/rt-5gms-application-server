@@ -89,15 +89,32 @@ class EndpointsOfTheAs(RealAS):
         self.https_location('versions', 'tls.versions.example.net')
         self.assertEqual(Alpn11(self.https_port, 'tls.versions.example.net').exchange('/m4d/versions/seg.m4s'), (200, 11, 'http/1.1', 'TLSv1.3'))
 
+    def quic_handshake(self, host):
+        '''(output, errors) of the QUIC client of the openssl program for the first of up to 10 attempts that completes a handshake. A packet to a QUIC endpoint that the web proxy has just
+        reloaded can reach the socket of a worker that is shutting down and is then lost, so a client that gets no answer in 4 seconds tries again from another port; an endpoint
+        that does not exist answers none of the attempts'''
+        text = errors = ''
+        for _ in range(10):
+            attempt = subprocess.Popen(['openssl', 's_client', '-quic', '-alpn', 'h3', '-connect', '127.0.0.1:%d' % self.https_port, '-servername', host],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                out, err = attempt.communicate(b'', timeout=4)
+            except subprocess.TimeoutExpired:
+                attempt.kill()
+                out, err = attempt.communicate()
+            text, errors = out.decode(errors='replace'), err.decode(errors='replace')
+            if 'ALPN protocol: h3' in text:
+                break
+        return text, errors
+
     def test_9dc961c780bf_the_as_exposes_http_3_endpoints_where_quic_has_a_tls_1_3_handshake_for_the_service_locations_with_a_certificate(self):
         # TS 26.512 clause 6.2.1.2: implementations of the 5GMS AS should expose HTTP/3 endpoints at reference point M4. In HTTP/3, the QUIC protocol or its multipath variant may be
         # used for transport, and in both cases TLS is used for the initial handshake and key exchange. With the option http3 the service location with a certificate has a QUIC
         # endpoint on the UDP port of the same number as its https port, with the application protocol h3 and the TLS 1.3 handshake; the HTTP/1.1 answers advertise it
         host = 'h3.versions.example.net'
         self.https_location('h3', host)
-        out = subprocess.run(['openssl', 's_client', '-quic', '-alpn', 'h3', '-connect', '127.0.0.1:%d' % self.https_port, '-servername', host], input=b'', capture_output=True, timeout=30)
-        text = out.stdout.decode(errors='replace')
-        self.assertIn('ALPN protocol: h3', text, text + out.stderr.decode(errors='replace'))
+        text, errors = self.quic_handshake(host)
+        self.assertIn('ALPN protocol: h3', text, text + errors)
         self.assertIn('TLSv1.3', text)
         presented = text[text.index('-----BEGIN CERTIFICATE-----'):text.index('-----END CERTIFICATE-----') + len('-----END CERTIFICATE-----')]
         self.assertEqual(ssl.PEM_cert_to_DER_cert(presented), der(cn=host))
