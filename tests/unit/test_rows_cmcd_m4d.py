@@ -178,7 +178,7 @@ class ClientDataAtM4d(CmcdRig):
                 query_of_origin = urllib.parse.parse_qs(path.partition('?')[2])
                 self.assertEqual({key: value for key, value in query_of_origin.items()}, {key: value for key, value in urllib.parse.parse_qs(query.lstrip('?')).items() if key != 'CMCD'})
 
-    def test_af43401e6909_a_request_is_answered_from_the_cache_and_goes_to_the_origin_only_when_the_data_is_not_cached(self):
+    def test_af43401e6909_e28be5542377_a_request_is_answered_from_the_cache_and_goes_to_the_origin_only_when_the_data_is_not_cached(self):
         # TS 26.501 clause 5.13.2 step 5c: the 5GMSd AS checks if the requested data is already cached and if not, requests the data from the upstream 5GMSd Application Provider.
         # The client data of a request (here a different one each time) does not make a resource a different one
         svc, _ = self.service('cache', config_entry('object'))
