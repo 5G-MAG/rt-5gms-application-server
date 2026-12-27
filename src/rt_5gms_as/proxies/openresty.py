@@ -260,6 +260,8 @@ class OpenRestyLocationConfig(object):
                 ret += f'{prefix}  proxy_no_cache 1;\n{prefix}  proxy_cache_bypass 1;\n'
                 ret += f'{prefix}  add_header Cache-Control "no-cache, no-store, max-age=0" always;\n'
         else:
+            # the redirects of the origin are not kept, whatever the rule says (see nginx.conf.tmpl): the entry has to be in front of the one of the rule
+            ret += f'{prefix}  proxy_cache_valid 301 302 303 307 308 0;\n'
             if rule['maxAge'] is not None:
                 ret += f'{prefix}  proxy_cache_valid {codes} {int(rule["maxAge"])}s;\n'
                 # the time-to-live that the response signals counts from the ingest: the header is set by the Lua block of the location

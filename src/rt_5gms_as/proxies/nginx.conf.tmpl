@@ -42,6 +42,9 @@ http {{
   # implementation choice, text silent, see CR-038 and AS audit O-3: TS 26.512 clause 7.6.4.2 sends the default caching directives to clause 8.8.3.1 of
   # TS 26.510, which has none; they apply when no caching rule matches and the origin gives none
   proxy_cache_valid 200 1d;
+  # the redirects of the origin are not kept: the location @handle_redirect needs the Location field of the answer of the origin, and what the cache keeps of an
+  # answer that the location intercepts is its status only (TS 26.512 clause 8.2: an equivalent redirect to a generated M4d endpoint for every request)
+  proxy_cache_valid 301 302 303 307 308 0;
   proxy_cache_valid any 1m;
 {status_maps}
   proxy_buffering on;
