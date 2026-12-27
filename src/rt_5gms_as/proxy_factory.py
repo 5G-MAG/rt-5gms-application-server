@@ -186,8 +186,18 @@ class WebProxyInterface(object):
         Return True if the daemon process was stopped successfully
         '''
         if self.__daemon['proc'] is not None:
-            self.__daemon['proc'].terminate()
-            await self._wait()
+            proc = self.__daemon['proc']
+            proc.terminate()
+            # implementation choice (the specification is silent): a process that has not left web_proxy_stop_timeout seconds (10 by default) after SIGTERM
+            # is killed, or a web proxy that ignores the signal would block the stop of the AS (and the restart of the proxy) for ever
+            timeout = float(self._context.getConfigVar('5gms_as', 'web_proxy_stop_timeout', '10'))
+            if not await self._wait(timeout):
+                self.log.warning("The web proxy process %s did not exit %s s after SIGTERM, killing it", proc.pid, timeout)
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await self._wait()
             self.__daemon['proc'] = None
         return True
 
@@ -407,15 +417,19 @@ class WebProxyInterface(object):
             return True
         try:
             comm_task = async_create_task(self.__daemon['proc'].communicate(), name='wait-for-web-proxy-daemon')
-            await asyncio.wait({comm_task}, timeout=timeout)
+            done, _ = await asyncio.wait({comm_task}, timeout=timeout)
+            if comm_task not in done:
+                # asyncio.wait does not raise when the time runs out: the process is still running and its streams are not at their end, so what was
+                # read is dropped and the streams are read again at the next wait
+                comm_task.cancel()
+                await asyncio.gather(comm_task, return_exceptions=True)
+                self.log.debug("WebProxy._wait() in Task %s timed out", task_name)
+                return False
             self.__daemon['returncode'] = self.__daemon['proc'].returncode
             (stdout, stderr) = comm_task.result()
             self.__daemon['stdout'] = stdout.decode('utf-8')
             self.__daemon['stderr'] = stderr.decode('utf-8')
             self.__daemon['proc'] = None
-        except asyncio.TimeoutError as e:
-            self.log.debug("WebProxy._wait() in Task %s timed out", task_name)
-            return False
         except asyncio.CancelledError as e:
             # We've been cancelled, so cancel the sub-task
             try:
