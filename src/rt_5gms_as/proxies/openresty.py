@@ -1170,6 +1170,8 @@ class OpenRestyWebProxy(WebProxyInterface):
                     server_configs[key] = OpenRestyServerConfig(ctx, hostnames, use_cache, certificate_filename)
                 else:
                     server_configs[key].hostnames.update(hostnames)
+                # nginx makes the temporary directory below the store (one level, no parents): the store exists whatever the mode of the egest
+                self._makeIngestDirectory(ctx.publishingDir(), worker, name)
                 ingest = OpenRestyPushIngestConfig(ctx, unquote(base.path or '/'), resource_id, store, CONTRIBUTION_PROTOCOL, token=token)
                 ingest.streamer_entry = True
                 if contribution.entry_point is not None:
