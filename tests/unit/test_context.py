@@ -19,13 +19,13 @@ m3_listen = 127.0.0.1
 m3_port = 7777
 '''
 
-def chc(external_service_id='com.example.t'):
+def chc(external_service_id='com.example.t', session='provisioning-session-x'):
     # TS 26.512 V19.3.0 clause 9.4.3: the Content Hosting Configuration of TS 26.510 clause 8.8.3.1 with externalServiceId
     return CHC.model_validate({
         'name': 'test', 'externalServiceId': external_service_id,
         'ingestConfiguration': {'mode': 'PULL', 'protocol': 'urn:3gpp:5gms:content-protocol:http-pull', 'baseURL': 'http://origin.example.net/media/'},
         'distributionConfigurations': [{'distributionId': 'd1', 'canonicalDomainName': 'as.example.net',
-                                        'baseURL': 'http://as.example.net/m4d/provisioning-session-x/',
+                                        'baseURL': 'http://as.example.net/m4d/%s/' % session,
                                         'entryPoint': {'relativePath': 'manifest.mpd', 'contentType': 'application/dash+xml'}}]})
 
 def new_context(config):

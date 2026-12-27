@@ -348,7 +348,8 @@ class PushIngestConfiguration(unittest.TestCase):
         self.ctx.setAppLog(logging.getLogger('test'))
 
     def add(self, name='c1', **ingest):
-        chc = chc_dict(1, ingest=dict({'mode': 'PUSH', 'protocol': IF1, 'baseURL': 'http://ingest.example.net/live1/'}, **ingest))
+        # a distribution path of its own: two configurations are not served at one path
+        chc = chc_dict(1, prefix='/m4d/%s/' % name, ingest=dict({'mode': 'PUSH', 'protocol': IF1, 'baseURL': 'http://ingest.example.net/live1/'}, **ingest))
         return self.ctx.addContentHostingConfiguration(name, CHC.model_validate(chc))
 
     def test_the_three_term_identifiers_with_mode_push_are_accepted(self):

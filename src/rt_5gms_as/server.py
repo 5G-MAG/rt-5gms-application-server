@@ -280,6 +280,8 @@ class M3Server:
         except Context.ValueError as err:
             # a referenced resource is invalid: the resource stays uncreated
             raise ProblemException(status_code=400, title='Invalid Content Hosting Configuration', detail=str(err), instance=request.url.path, invalid_params=[{'param': err.args[1], 'reason': err.args[0]}])
+        except Context.ConflictError as err:
+            raise ProblemException(status_code=409, title='Content Hosting Configuration Conflicts With Another', detail=str(err), instance=request.url.path)
         except Context.ConfigError as err:
             raise ProblemException(status_code=500, title='Error in Content Hosting Configuration', detail=str(err), instance=request.url.path)
         wp = ctx.webProxy()
@@ -328,6 +330,8 @@ class M3Server:
             ctx.setMbsDelivery(afResourceId, direction)
         except Context.ValueError as err:
             raise ProblemException(status_code=400, title='Invalid Content Hosting Configuration', detail=str(err), instance=request.url.path, invalid_params=[{'param': err.args[1], 'reason': err.args[0]}])
+        except Context.ConflictError as err:
+            raise ProblemException(status_code=409, title='Content Hosting Configuration Conflicts With Another', detail=str(err), instance=request.url.path)
         except Context.ConfigError as err:
             raise ProblemException(status_code=500, title='Error in Content Hosting Configuration', detail=str(err), instance=request.url.path)
         if not await self.__reload(ctx, afResourceId):

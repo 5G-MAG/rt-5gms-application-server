@@ -38,7 +38,7 @@ class Order(unittest.TestCase):
         self.server.setContext(self.ctx)
         # c-live exists, c-gone was destroyed, c-none never existed (the same for certificates)
         self.ctx.addContentHostingConfiguration('c-live', chc())
-        self.ctx.addContentHostingConfiguration('c-gone', chc())
+        self.ctx.addContentHostingConfiguration('c-gone', chc(session='c-gone'))
         self.ctx.deleteContentHostingConfiguration('c-gone')
         self.ctx.addCertificate('k-live', PEM)
         self.ctx.addCertificate('k-gone', PEM)

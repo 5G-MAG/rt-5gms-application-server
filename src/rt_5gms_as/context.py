@@ -665,6 +665,10 @@ class Context(object):
         '''Configuration Error Exception from the 5GMS AS Context
         '''
 
+    class ConflictError(RuntimeError):
+        '''A configuration that conflicts with another one that is held (reported as 409)
+        '''
+
     class ValueError(RuntimeError):
         '''Bad value passed in
         '''
@@ -738,6 +742,16 @@ class Context(object):
         for distrib in chc.distribution_configurations:
             if distrib.edge_resources_configuration_id is not None and not self.edgeEnabled():
                 raise Context.ConfigError('This 5GMS AS is not edge-enabled (the section 5gms_as.edge names no EES): it cannot be realised as an EAS instance for the Edge Resources Configuration %s of distribution %s' % (distrib.edge_resources_configuration_id, distrib.distribution_id))
+        # implementation choice (the specification is silent, TS 26.512 clause 4.5.4.3 gives 409 for a Content Hosting Configuration that exists and
+        # names no other conflict): the distributions of two Content Hosting Configurations are not served at the same host name and path, because the web
+        # proxy has one location for them; this is checked against all the others, deactivated ones too, so that their activation cannot fail
+        mine = self.__serviceLocations(chc)
+        for other_id, other in self.__provisioning_sessions.items():
+            if other_id != provisioning_session_id and 'chc' in other:
+                shared = mine & self.__serviceLocations(other['chc'])
+                if shared:
+                    name, path = sorted(shared)[0]
+                    raise Context.ConflictError('The distribution baseURL path %s of the host name %s is already served for the Content Hosting Configuration %s' % (path, name, other_id))
         # Update configuration
         chc_hash = self.__hashOpenAPIObject(chc)
         old_chc_hash = None
@@ -750,6 +764,21 @@ class Context(object):
             self.__provisioning_sessions[provisioning_session_id] = {'chc': chc, 'chc_hash': chc_hash, 'active': active}
             return True
         return False
+
+    @staticmethod
+    def __serviceLocations(chc):
+        '''The (host name, path) pairs at which the distributions of a Content Hosting Configuration are served: the canonical domain name and the domain name
+        alias with the path of the baseURL, with a leading and a trailing forward slash as the web proxy matches it. A distribution of mode PUSH has none.'''
+        locations = set()
+        for distrib in chc.distribution_configurations:
+            if distrib.mode == 'PUSH':
+                continue
+            path = urlparse(str(distrib.base_url)).path or '/'
+            path = ('' if path.startswith('/') else '/') + path + ('' if path.endswith('/') else '/')
+            for name in (distrib.canonical_domain_name, distrib.domain_name_alias):
+                if name is not None:
+                    locations.add((name.lower(), path))
+        return locations
 
     # a host name (also "*.example.com") without an empty label ("a..b": the web proxy refuses it as a server name), and a URL path without characters that mean
     # something in a web proxy configuration

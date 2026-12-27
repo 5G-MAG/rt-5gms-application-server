@@ -92,7 +92,7 @@ class PurgeOfPushedObjects(unittest.TestCase):
         self.assertEqual(self.left('c2'), sorted(OBJECTS))
 
     def test_each_distribution_configuration_is_matched_at_its_own_m4d_path_c8314e340d6f(self):
-        chc = push_chc()
+        chc = push_chc(prefix='/m4d/ps3/')
         chc['distributionConfigurations'].append(dict(chc['distributionConfigurations'][0], distributionId='d2', baseURL='http://as.example.net/m4d/other/'))
         self.ctx.addContentHostingConfiguration('c3', CHC.model_validate(chc))
         self.push('c3', 'd1', OBJECTS)
@@ -116,7 +116,7 @@ class PurgeOfPushedObjects(unittest.TestCase):
         self.assertEqual(len(self.left()), 4)
 
     def test_a_configuration_that_ingests_by_pull_has_no_pushed_objects_to_purge_c8314e340d6f(self):
-        self.ctx.addContentHostingConfiguration('c4', CHC.model_validate(chc_dict(1)))
+        self.ctx.addContentHostingConfiguration('c4', CHC.model_validate(chc_dict(1, prefix='/m4d/ps4/')))
         self.push('c4', 'd1', OBJECTS)
         self.assertEqual(self.purge('.*', 'c4'), 0)
         self.assertEqual(self.left('c4'), sorted(OBJECTS))
