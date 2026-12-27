@@ -55,6 +55,15 @@ def publishing_token(resource_id: str) -> str:
     '''
     return 'cpc:' + encode_resource_id(resource_id)
 
+def lua_json(value: Any) -> str:
+    '''The JSON text of a value as a Lua long string ([==[ ... ]==]) of the configuration file, whatever the strings in the value hold
+
+    The long string ends at the first closing brackets, so those that a value holds (a passphrase, a pattern, the text of a template) are written
+    as the JSON escape of the last of them, which the decoder of the Lua block reads as the same character. The closing brackets can only be inside
+    a string of the JSON text (there is no equals sign anywhere else in it), so the escape is always valid.
+    '''
+    return '[==[' + json.dumps(value).replace(']==]', ']==\\u005d') + ']==]'
+
 class OpenRestyLocationConfig(object):
     '''
     Class to hold and compare location configurations
@@ -180,9 +189,7 @@ class OpenRestyLocationConfig(object):
         self.processing = processing
 
     def _processing_cfg(self) -> str:
-        text = json.dumps(self.processing)
-        assert ']==]' not in text
-        return f'contentprep.cfg("{self.__session_token}:{self.path_prefix}:processing", [==[{text}]==])'
+        return f'contentprep.cfg("{self.__session_token}:{self.path_prefix}:processing", {lua_json(self.processing)})'
 
     def _processing_header(self, prefix: str) -> str:
         '''The line of the header filter of the location (nothing without a processing)'''
@@ -196,10 +203,7 @@ class OpenRestyLocationConfig(object):
 
     def __lua_json(self) -> str:
         '''The configuration of the access rules of this location as a Lua long string'''
-        text = json.dumps({'signature': self.url_signature, 'geo': self.geo_fencing, 'cors': self.cors_aliases})
-        # a long string cannot contain its own closing brackets
-        assert ']==]' not in text
-        return '[==[' + text + ']==]'
+        return lua_json({'signature': self.url_signature, 'geo': self.geo_fencing, 'cors': self.cors_aliases})
 
     @staticmethod
     def __status_map(kind: str, source: str, codes: List[int], value: str, default: str) -> Tuple[str, str]:
@@ -530,9 +534,7 @@ class OpenRestyPushLocationConfig(OpenRestyLocationConfig):
             if rule['statusCodes']:
                 entry['codes'] = {str(int(c)): True for c in rule['statusCodes']}
             rules.append(entry)
-        text = json.dumps(rules)
-        assert ']==]' not in text
-        return '[==[' + text + ']==]'
+        return lua_json(rules)
 
     async def config(self, indent: int = 0) -> str:
         prefix = ' ' * indent
@@ -672,13 +674,11 @@ class OpenRestyPushIngestConfig(object):
             document['entry'] = self.entry     # not null: the decoder of the web proxy turns a null into a value that is true
         if self.entry_type is not None:
             document['entry_type'] = self.entry_type
-        text = json.dumps(document)
-        assert ']==]' not in text
         token = self.token
         body = f'''{prefix}  client_max_body_size 0;
 {prefix}  client_body_temp_path "{tmp}";
 {prefix}  content_by_lua_block {{
-{prefix}    pushingest.handle(pushingest.cfg("{token}:{self.path_prefix}", [==[{text}]==]))
+{prefix}    pushingest.handle(pushingest.cfg("{token}:{self.path_prefix}", {lua_json(document)}))
 {prefix}  }}
 {prefix}}}
 '''
