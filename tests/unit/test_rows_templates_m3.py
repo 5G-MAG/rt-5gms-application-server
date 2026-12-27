@@ -121,7 +121,7 @@ class TemplatesApi(RealAS):
         self.assertNotIn('referenced', self.server.m3.get(TEMPLATES).json())
         problem_of(self, self.server.m3.put(TEMPLATES + '/referenced', content=template('a', 'b'), headers=PROCESSING), 410)
 
-    def test_eab5dd1ce23b_a_template_of_the_as_is_referenced_by_a_content_hosting_configuration_of_the_same_as(self):
+    def test_eab5dd1ce23b_dcf5fa17f25a_a_template_of_the_as_is_referenced_by_a_content_hosting_configuration_of_the_same_as(self):
         # clause 9.3.1: "The Content Preparation Templates Configuration API is used to configure Content Preparation Template resources in a 5GMS AS instance that may
         # then be referenced by a Content Hosting Configuration or Content Publishing Configuration in that 5GMS AS instance."
         # a reference to a template that is not (yet) in the AS instance is invalid

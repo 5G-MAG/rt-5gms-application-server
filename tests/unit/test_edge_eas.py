@@ -675,7 +675,7 @@ class EdgeResourcesConfiguration(unittest.TestCase):
         run(registrar(ees, base).step())
         return json.loads(ees.calls('POST')[0].content)['easProf']
 
-    def test_the_requirements_of_the_resource_are_the_attributes_of_the_profile_59da2c513744_736918b4e8ee_e0a0aaa6949a(self):
+    def test_the_requirements_of_the_resource_are_the_attributes_of_the_profile_59da2c513744_736918b4e8ee_e0a0aaa6949a_5387b017dcf7(self):
         requirements = {'easId': 'urn:example:media-eas', 'easType': 'Media delivery', 'easFeatures': ['live', 'vod'],
                         'serviceKpi': {'maxRespTime': 20, 'avail': 99}, 'serviceArea': {'geoArs': [{'shape': 'POINT', 'point': {'lon': 6.1, 'lat': 46.2}}]},
                         'serviceAvailabilitySchedule': [{'dayOfWeek': 3, 'timeOfDayStart': '06:00:00Z', 'timeOfDayEnd': '23:00:00Z'}],
@@ -940,7 +940,7 @@ endpoint_ipv4 = 192.0.2.10, 192.0.2.11
         ctx.setAppLog(logging.getLogger('test'))
         return ctx
 
-    def test_the_section_of_the_configuration_file_makes_the_as_edge_enabled_69b0bbeff909(self):
+    def test_the_section_of_the_configuration_file_makes_the_as_edge_enabled_69b0bbeff909_641f06587d92(self):
         # the section 5gms_as.edge of a real configuration file, read through the Context of the AS
         ees = FakeEes()
         reg = edge.from_context(self.context(True), clock=Clock(), transport=ees.transport())

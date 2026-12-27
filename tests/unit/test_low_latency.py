@@ -56,10 +56,22 @@ class LowLatency(unittest.TestCase):
         conn.close()
         return got_first, done, response.status, {k.lower(): v for k, v in response.getheaders()}, first + rest
 
-    def test_113cd955cff0_0d3e49352738_a_partly_received_segment_is_passed_on_at_once(self):
+    def test_113cd955cff0_0d3e49352738_0fd4725f0573_a_partly_received_segment_is_passed_on_at_once(self):
         self.start(LL)
         first, done, status, _, body = self.first_bytes('/m4d/ps1/seg.m4s')
         self.assertEqual((status, body), (200, b'chunk-onechunk-two'))
+        self.assertLess(first, DELAY * 0.6)
+        self.assertGreater(done, DELAY * 1.5)
+
+    def test_b8337d2ecc69_the_as_uses_chunked_transfer_coding_to_the_client_of_a_low_latency_distribution(self):
+        # TS 26.512 clause 10.3: the 5GMSd AS should use HTTP chunked transfer coding; the 5GMSd client shall accept chunked HTTP/1.1 response messages. The segment goes out as chunks
+        # of an HTTP/1.1 message, without a Content-Length, and a client that reads chunked messages gets all of it
+        self.start(LL)
+        first, done, status, fields, body = self.first_bytes('/m4d/ps1/seg.m4s')
+        self.assertEqual((status, body), (200, b'chunk-onechunk-two'))
+        self.assertEqual(fields['transfer-encoding'], 'chunked')
+        self.assertNotIn('content-length', fields)
+        # the chunks were not collected into one message first
         self.assertLess(first, DELAY * 0.6)
         self.assertGreater(done, DELAY * 1.5)
 

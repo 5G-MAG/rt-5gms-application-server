@@ -8,7 +8,7 @@ import subprocess
 import time
 import unittest
 
-from tests.unit.as_rig import RealAS
+from tests.unit.as_rig import RealAS, problem_of
 from tests.unit.nginx_rig import HAVE_NGINX, OPENRESTY, Origin, Proxy, chc_dict
 
 HOST = 'as.example.net'
@@ -62,7 +62,7 @@ class Caching(RealAS):
 
     # ---- the directives: noCache ----
 
-    def test_16708585a31f_b6e89544c9f8_c4fd57984cb5_noCache_true_keeps_the_resource_out_of_the_cache_and_marks_it_as_not_to_be_cached(self):
+    def test_16708585a31f_b6e89544c9f8_c4fd57984cb5_c8eb6452f7fa_noCache_true_keeps_the_resource_out_of_the_cache_and_marks_it_as_not_to_be_cached(self):
         # table 8.8.3.1-1: "shall be marked by the Media AS as not to be cached when it serves such media resources"; clause 7.6.4.2: "a no-cache request may be
         # translated into a no-cache and no-store HTTP Cache-Control directive and/or a max-age=0 HTTP Cache-Control directive"
         self.origin.routes['/media/live.m4s'] = self.origin.answer(200, {'Cache-Control': 'max-age=3600'}, b'live')
@@ -76,7 +76,7 @@ class Caching(RealAS):
         # not cached by the AS: each request went to the origin
         self.assertEqual(len(self.requests_of('live.m4s')), 3)
 
-    def test_16708585a31f_noCache_is_false_when_it_is_omitted(self):
+    def test_16708585a31f_c8eb6452f7fa_noCache_is_false_when_it_is_omitted(self):
         # "Default value if omitted: false": the resource is cached
         svc = self.provision(dist=caching(rule(max_age=30)))
         for _ in range(3):
@@ -89,7 +89,7 @@ class Caching(RealAS):
 
     # ---- the directives: maxAge ----
 
-    def test_aec9a68a0318_c4fd57984cb5_cd0ebe82c942_d23f84246189_noCache_false_caches_for_maxAge_seconds_and_signals_the_remaining_time(self):
+    def test_aec9a68a0318_c4fd57984cb5_cd0ebe82c942_d23f84246189_be99b52614ba_noCache_false_caches_for_maxAge_seconds_and_signals_the_remaining_time(self):
         # clause 7.6.4.2: "To be cached for maxAge seconds by the 5GMSd AS, and potentially by downstream M4d clients, when noCache is set to false"; "At the time
         # t_ingest + maxAge, the transport resource is considered stale and should not be served from the 5GMSd AS cache"; "The maxAge value may be signalled by
         # the 5GMSd AS at reference point M4d service locations using the Expires HTTP response header or the HTTP Cache-Control directives max-age or s-maxage"
@@ -177,7 +177,7 @@ class Caching(RealAS):
 
     # ---- which directives apply ----
 
-    def test_06f192697f91_d0fcf7b1c3e4_791ad5a8a58e_the_url_pattern_filter_selects_the_directives_and_the_first_match_applies(self):
+    def test_06f192697f91_d0fcf7b1c3e4_791ad5a8a58e_e2f143bc4943_the_url_pattern_filter_selects_the_directives_and_the_first_match_applies(self):
         # clause 7.6.4.2: the urlPatternFilter "to determine which caching directives apply to that transport resource"; "the first match shall apply"
         self.origin.routes['/media/a.m4s'] = self.origin.answer(200, {}, b'a')
         self.origin.routes['/media/a.mpd'] = self.origin.answer(200, {}, b'a')
@@ -194,7 +194,7 @@ class Caching(RealAS):
         self.assertIn('no-cache', directives_of(self.m4d(svc, 'a.m4s')[1]))
         self.assertEqual(max_age_of(self.m4d(svc, 'seg.m4s')[1]), 50)
 
-    def test_791ad5a8a58e_the_url_pattern_filter_is_a_regular_expression_and_one_that_is_not_one_is_refused(self):
+    def test_791ad5a8a58e_1ea812a86e93_the_url_pattern_filter_is_a_regular_expression_and_one_that_is_not_one_is_refused(self):
         # table 8.8.3.1-1: "The format of the pattern shall be a regular expression"
         for pattern in ('(', '[a-', '*a', 'a{2,1}'):
             with self.subTest(pattern):
@@ -235,7 +235,7 @@ class Caching(RealAS):
                 self.assertNotIn('public', directives_of(got))
                 self.assertNotIn('expires', got)
 
-    def test_17deae79cfc3_statusCodeFilters_limit_the_directives_to_the_origin_status_codes_listed_and_without_it_they_apply_to_all(self):
+    def test_17deae79cfc3_30118d27cbee_statusCodeFilters_limit_the_directives_to_the_origin_status_codes_listed_and_without_it_they_apply_to_all(self):
         # table 8.8.3.1-1: "If the property is present, the array shall contain at least one item. If absent, the enclosing cachingDirectives shall apply to all HTTP
         # origin response status codes."
         self.provision(expect=400, dist=caching(rule(max_age=30, codes=[])))
@@ -258,6 +258,17 @@ class Caching(RealAS):
         self.assertEqual(max_age_of(self.m4d(svc, 'gone.m4s')[1]), 30)
         self.assertNotEqual(max_age_of(self.m4d(svc, 'seg.m4s')[1]), 30)
         self.assertNotEqual(max_age_of(self.m4d(svc, 'fail.m4s')[1]), 30)
+
+    def test_30118d27cbee_a_status_code_filters_array_without_an_item_is_refused_with_400_and_nothing_is_created_or_changed(self):
+        # TS 26.510 table 7.3.3.13-1, statusCodeFilters: "If the property is present, the array shall contain at least one item." The array without an item is refused with 400 and
+        # nothing is created or changed; a filter with one item is the one that is in use (the absent property, which applies to all status codes, is the test of 17deae79cfc3)
+        problem = problem_of(self, self.provision(expect=400, rid='empty-filter', dist=caching(rule(max_age=5, codes=[]))).response, 400)
+        self.assertIn('statusCodeFilters', str(problem['invalidParams']))
+        self.assertNotIn('empty-filter', self.server.m3.get('/content-hosting-configurations').json())
+        svc = self.provision(rid='filter-replaced', dist=caching(rule(max_age=7, codes=[200])))
+        body = dict(svc.body, distributionConfigurations=[dict(svc.body['distributionConfigurations'][0], **caching(rule(max_age=9, codes=[])))])
+        problem_of(self, self.server.m3.put('/content-hosting-configurations/filter-replaced', json=body), 400)
+        self.assertEqual(max_age_of(self.m4d(svc, 'seg.m4s')[1]), 7)
 
     def test_6e046ce18c01_the_caching_rules_of_a_distribution_configuration_apply_to_the_resources_of_its_own_locations(self):
         # clause 7.6.4.2: "A distribution configuration defined within the Content Hosting Configuration may specify caching rules to be applied to transport
