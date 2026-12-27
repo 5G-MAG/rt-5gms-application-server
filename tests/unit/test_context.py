@@ -1,7 +1,9 @@
 # Unit tests of the Context of the 5GMS Application Server: the identifiers of destroyed resources.
 # License: 5G-MAG Public License (v1.0)
+import contextlib
 import logging
 import os
+import resource
 import tempfile
 import unittest
 
@@ -93,6 +95,64 @@ class CertificateFile(unittest.TestCase):
                 self.assertEqual(os.stat(name).st_mode & 0o777, 0o600)
             finally:
                 os.umask(old_umask)
+
+
+class CertificateWrite(unittest.TestCase):
+    '''A bundle that cannot be written to the end (a disk that is full, a quota) leaves the bundle that is in use as it was'''
+    OLD = 'old bundle, with a private key that the web proxy uses at its next reload\n' * 4
+    NEW = 'new bundle, which is longer than the file size limit that a failing write has\n' * 4
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        config = os.path.join(self.dir.name, 'as.conf')
+        with open(config, 'w') as fh:
+            fh.write(CONFIG.format(d=self.dir.name))
+        self.config = config
+        self.ctx = new_context(config)
+        self.directory = os.path.join(self.dir.name, 'as', 'certificates')
+
+    @staticmethod
+    @contextlib.contextmanager
+    def disk_full(size=16):
+        # a write beyond the size limit of the process fails with EFBIG after the first bytes, as a disk that fills up does (Python ignores SIGXFSZ)
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (size, hard))
+        try:
+            yield
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+    def test_a_replacement_that_cannot_be_written_leaves_the_bundle_in_use(self):
+        self.ctx.addCertificate('cert-1', self.OLD)
+        with self.disk_full():
+            with self.assertRaises(OSError):
+                self.ctx.updateCertificate('cert-1', self.NEW)
+        self.assertEqual(self.ctx.certificateContents('cert-1'), self.OLD)
+        self.assertEqual(new_context(self.config).certificateContents('cert-1'), self.OLD)
+        self.assertEqual(os.listdir(self.directory), ['cert-1'])
+
+    def test_a_creation_that_cannot_be_written_leaves_no_certificate_and_no_file(self):
+        with self.disk_full():
+            with self.assertRaises(OSError):
+                self.ctx.addCertificate('cert-1', self.NEW)
+        self.assertFalse(self.ctx.haveCertificate('cert-1'))
+        self.assertEqual(os.listdir(self.directory), [])
+        self.assertEqual(list(new_context(self.config).getCertificateIds()), [])
+
+    def test_a_file_that_a_stopped_write_left_is_not_a_certificate(self):
+        # the name of a resource identifier never starts with a dot (encode_resource_id)
+        self.ctx.addCertificate('cert-1', self.OLD)
+        with open(os.path.join(self.directory, '.tmp-cert-1'), 'w') as fh:
+            fh.write('half of a bundle')
+        self.assertEqual(list(new_context(self.config).getCertificateIds()), ['cert-1'])
+
+    def test_the_replacement_is_written_with_the_mode_of_the_private_key_and_no_file_is_left(self):
+        self.ctx.addCertificate('cert-1', self.OLD)
+        self.assertTrue(self.ctx.updateCertificate('cert-1', self.NEW))
+        self.assertEqual(self.ctx.certificateContents('cert-1'), self.NEW)
+        self.assertEqual(os.listdir(self.directory), ['cert-1'])
+        self.assertEqual(os.stat(os.path.join(self.directory, 'cert-1')).st_mode & 0o777, 0o600)
 
 
 if __name__ == '__main__':

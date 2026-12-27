@@ -1192,10 +1192,22 @@ class Context(object):
                 return False
         # the bundle holds the private key (TS 26.512 V19.3.0 clause 4.5.2.3; TS 26.510 V19.2.0 clause 5.2.4.1: the private key is not to be revealed):
         # only the owner can read the file, whatever the umask is (the web proxy reads it as the same user)
-        fd = os.open(cache_filename, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, 'w', newline='') as cert_out:
-            cert_out.write(cert_contents)
+        # implementation choice (the specification is silent): it is written to a file of its own in the same directory and renamed, so that a write that
+        # fails (a disk that is full) leaves the bundle that is in use as it was, and not cut short for the next reload of the web proxy; the name of the
+        # file starts with a dot, which is the name of no resource identifier (encode_resource_id)
+        tmp_filename = os.path.join(os.path.dirname(cache_filename), '.tmp-' + os.path.basename(cache_filename))
+        fd = os.open(tmp_filename, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, 'w', newline='') as cert_out:
+                os.fchmod(cert_out.fileno(), 0o600)
+                cert_out.write(cert_contents)
+            os.replace(tmp_filename, cache_filename)
+        except BaseException:
+            try:
+                os.unlink(tmp_filename)
+            except OSError:
+                pass
+            raise
         self.__certificates[cert_id] = cache_filename
         return True
 
@@ -1213,7 +1225,8 @@ class Context(object):
         certs = {}
         if os.path.isdir(self.certificatesCacheDir()):
             for de in os.scandir(self.certificatesCacheDir()):
-                if de.is_file():
+                # a name that starts with a dot is the name of no identifier: a file of a write that was stopped (see __addCertificate)
+                if de.is_file() and not de.name.startswith('.'):
                     certs[decode_resource_id(de.name)] = de.path
         if force or certs != self.__certificates:
             self.__certificates = certs
