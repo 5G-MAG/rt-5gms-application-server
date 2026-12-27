@@ -149,13 +149,41 @@ local function segments(rel)
 end
 pushingest.segments = segments
 
+-- The text that the replacement of a rule gives for the groups of a match m (of ngx.re.match). The replacement is written for the rewrite directive of nginx
+-- ($1 to $9 for the groups of the pattern, ${name} for a group that the AS has named, $$ for a dollar sign): the substitution of ngx.re.sub does not
+-- take a name ("named captures not supported yet"), so the replacement is expanded here. A group that did not take part in the match is empty.
+local function expand(replacement, m)
+    local out, pos = {}, 1
+    while pos <= #replacement do
+        local at = replacement:find("$", pos, true)
+        if not at then
+            out[#out + 1] = replacement:sub(pos)
+            break
+        end
+        out[#out + 1] = replacement:sub(pos, at - 1)
+        local token = replacement:match("^%$%$", at) or replacement:match("^%${[%w_]+}", at) or replacement:match("^%$%d+", at)
+        if token == "$$" or token == nil then
+            out[#out + 1] = "$"
+            token = token or "$"
+        else
+            local name = token:match("^%${([%w_]+)}$") or token:sub(2)
+            out[#out + 1] = m[name:match("^%d+$") and tonumber(name) or name] or ""
+        end
+        pos = at + #token
+    end
+    return table.concat(out)
+end
+pushingest.expand = expand
+
 -- The path of an object at M4d for a distribution configuration: the path rewrite rules of the distribution (TS 26.510 V19.2.0 table 8.8.3.1-1:
 -- for a push ingest the M2 upload request path is compared and the mapped path is what the distribution URL has) apply in strict order and
 -- the first rule that matches replaces the part that it matches. The rules are written for the whole path of the request.
 function pushingest.map_path(rules, uri, prefix)
     for _, rule in ipairs(rules) do
-        local new, n = ngx.re.sub(uri, rule[1], rule[2], "jo")
-        if n and n > 0 then
+        local ctx = {}
+        local m = ngx.re.match(uri, rule[1], "jo", ctx)
+        if m then
+            local new = uri:sub(1, ctx.pos - #m[0] - 1) .. expand(rule[2], m) .. uri:sub(ctx.pos)
             if new:sub(1, #prefix) ~= prefix then
                 return nil
             end
