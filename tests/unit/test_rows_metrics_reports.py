@@ -151,7 +151,7 @@ class Reports(Reporter):
             with self.subTest(config=config):
                 self.assertEqual(errors_of(schema, report, document), [])
 
-    def test_6d6027766ecc_e59eaa71dfa8_the_content_type_is_the_media_type_of_the_metrics_report_envelope(self):
+    def test_6d6027766ecc_e59eaa71dfa8_7f7fee61d1cf_the_content_type_is_the_media_type_of_the_metrics_report_envelope(self):
         # TS 26.510 clause 9.5.3.2: reports of the envelope are identified with the MIME media type application/3gpp-media-delivery-metrics-report+json
         reporter = self.reporter(config_entry('object'))
         self.request(reporter, 0)
