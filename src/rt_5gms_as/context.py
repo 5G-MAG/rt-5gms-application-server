@@ -32,6 +32,7 @@ import ipaddress
 import os
 import os.path
 import re
+import regex
 import socket
 from urllib.parse import urlparse, unquote
 import sys
@@ -774,6 +775,30 @@ class Context(object):
             return False
         return True
 
+    # the replacement of a path rewrite rule is written between quotation marks into a rewrite directive: a quotation mark or a line end ends the string,
+    # and a dollar sign that is not followed by a digit from 1 to 9 names a variable (the web proxy refuses a name that does not exist, and for one that
+    # does the path that is requested from the origin would depend on the request)
+    __UNSAFE_REPLACEMENT = re.compile(r'["\r\n]|\$(?![1-9])')
+
+    def __checkPathRewriteRules(self, distrib):
+        '''Check the path rewrite rules of a distribution configuration, which end up in rewrite directives of the web proxy configuration
+
+        implementation choice (the specification is silent): TS 26.510.0 table 8.8.3.1-1 describes mappedPath as a replacement for the matched portion
+        of the path and says nothing about references to the groups of the pattern. A reference is kept (a dollar sign and a digit from 1 to 9) and the
+        other uses of the dollar sign are refused, as are the characters that cannot be written into the directive.
+        '''
+        for ridx, rule in enumerate(distrib.path_rewrite_rules or []):
+            where = f'distributionConfigurations.pathRewriteRules[{ridx}]'
+            pattern = rule.request_path_pattern
+            if pattern == '' or '"' in pattern or '\n' in pattern or '\r' in pattern or pattern.endswith('\\'):
+                raise Context.ValueError('The requestPathPattern has to be a regular expression that is not empty, without a quotation mark or line end', where + '.requestPathPattern')
+            try:
+                regex.compile(pattern)
+            except regex.error:
+                raise Context.ValueError('The requestPathPattern has to be a regular expression', where + '.requestPathPattern')
+            if self.__UNSAFE_REPLACEMENT.search(rule.mapped_path):
+                raise Context.ValueError('The mappedPath has no quotation mark or line end, and a dollar sign only as a reference to a group of the pattern ($1 to $9)', where + '.mappedPath')
+
     # the characters of the path of a push ingest baseURL once decoded (it is written between quotation marks into the web proxy configuration)
     __PUSH_PATH = re.compile(r"^[A-Za-z0-9._~/:@+=,!&()*'-]*$")
 
@@ -833,6 +858,7 @@ class Context(object):
             # TS 26.510 V19.2.0 clause 8.8.3.1: an AbsoluteUrl (RFC 3986 clause 4.3 absolute-URI) has an optional query and no fragment
             raise Context.ValueError('The ingest baseURL has to be an http or https URL with a plain host name and path and a query of unreserved, percent-encoded or sub-delimiter characters (no $ or ;)', 'ingestConfiguration.baseURL')
         for distrib in chc.distribution_configurations:
+            self.__checkPathRewriteRules(distrib)
             if distrib.mode == 'PUSH':
                 # no service location: checked by __checkPushDistribution
                 continue
