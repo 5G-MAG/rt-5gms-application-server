@@ -16,7 +16,8 @@ dependencies = [
     'httpx[http2] >= 0.21.1',
     'h11 >= 0.11.0',
     'h2 >= 4.1.0',
-    'aiofiles >= 0.7.0'
+    'aiofiles >= 0.7.0',
+    'cryptography >= 3.1'
 ]
 requires-python = ">=3.8"
 scripts = { 5gms-application-server = "rt_5gms_as.app:main" }

@@ -20,7 +20,7 @@ from .context import Context
 from . import contentprocessing
 from . import mbs_delivery
 from . import media_stream_context
-from .schema_checks import content_hosting_configuration_min_items, content_hosting_configuration_value_problems, content_publishing_configuration_min_items, \
+from .schema_checks import certificate_bundle_problem, content_hosting_configuration_min_items, content_hosting_configuration_value_problems, content_publishing_configuration_min_items, \
     content_publishing_configuration_value_problems, purge_form_problem
 from .proxy_factory import WebProxyError, WebProxyRegexTimeout, ReloadInProgress
 from .utils import encode_resource_id, MAX_ENCODED_RESOURCE_ID
@@ -96,6 +96,9 @@ class M3Server:
             problem = 'The PEM bundle has to contain an X.509 certificate'
         elif not any(label.endswith('PRIVATE KEY') for label in labels):
             problem = 'The PEM bundle has to contain the private key'
+        else:
+            # the structure is that of a certificate and a key; the web proxy has to be able to use them (it refuses its configuration otherwise)
+            problem = certificate_bundle_problem(body)
         if problem is not None:
             raise ProblemException(status_code=400, title='Bad Request', detail=problem, instance=request.url.path, invalid_params=[{'param': 'body', 'reason': problem}])
 

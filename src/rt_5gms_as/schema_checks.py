@@ -21,6 +21,10 @@ import re
 from typing import Any, List, Dict, Optional
 from urllib.parse import unquote_plus
 
+from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
+
 
 def content_hosting_configuration_min_items(chc: Any) -> List[Dict[str, str]]:
     '''The arrays of a Content Hosting Configuration that are empty and must have at least one item
@@ -139,4 +143,44 @@ def purge_form_problem(body: bytes) -> Optional[str]:
         return 'The body is not valid UTF-8 text with percent-encoding'
     if unquote_plus(key) != 'pattern':
         return 'The key has to be the string pattern'
+    return None
+
+
+_PEM_CERTIFICATE_OR_KEY = re.compile(r'-----BEGIN (CERTIFICATE|(?:[A-Z0-9]+ )*PRIVATE KEY)-----.*?-----END \1-----', re.DOTALL)
+
+
+def certificate_bundle_problem(bundle: str) -> Optional[str]:
+    '''Why a PEM bundle is not one that the web proxy can use as the certificate and the key of a server, None if it is
+
+    TS 26.512 clause 4.5.2.3: the bundle is "a PEM-formatted X.509 certificate bundle that includes the private key". The web proxy presents the first
+    certificate of the file, with the others as its chain, and reads the first private key of the same file, which has to be one that it can use without a
+    passphrase and that belongs to the first certificate; the web proxy refuses its configuration otherwise (the bundle is parsed here to answer before that).
+    Every certificate block has to be readable (the web proxy stops at one that is not); the blocks of other kinds are not looked at.
+    '''
+    certificates = []
+    key_text = None
+    for block in _PEM_CERTIFICATE_OR_KEY.finditer(bundle or ''):
+        if block.group(1) == 'CERTIFICATE':
+            try:
+                certificates.append(x509.load_pem_x509_certificate(block.group(0).encode('ascii', 'replace')))
+            except (ValueError, UnsupportedAlgorithm) as err:
+                return 'Certificate %d of the PEM bundle cannot be read as an X.509 certificate: %s' % (len(certificates) + 1, err)
+        elif key_text is None:
+            key_text = block.group(0)
+    if not certificates:
+        return 'The PEM bundle has to contain an X.509 certificate'
+    if key_text is None:
+        return 'The PEM bundle has to contain the private key'
+    try:
+        key = serialization.load_pem_private_key(key_text.encode('ascii', 'replace'), password=None)
+    except TypeError:
+        return 'The private key of the PEM bundle is encrypted, and the web proxy has no passphrase for it'
+    except (ValueError, UnsupportedAlgorithm) as err:
+        return 'The private key of the PEM bundle cannot be read: %s' % err
+    try:
+        public = serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        if certificates[0].public_key().public_bytes(*public) != key.public_key().public_bytes(*public):
+            return 'The private key of the PEM bundle does not belong to its first certificate'
+    except (ValueError, UnsupportedAlgorithm) as err:
+        return 'The public key of the first certificate cannot be compared with the private key: %s' % err
     return None

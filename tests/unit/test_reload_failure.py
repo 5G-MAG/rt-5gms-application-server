@@ -17,13 +17,13 @@ from rt_5gms_as.proxies.openresty import OpenRestyWebProxy
 from rt_5gms_as.proxy_factory import WebProxyInterface
 from rt_5gms_as.server import M3Server
 
+from tests.unit.pem_support import HAVE_OPENSSL, certificate_and_key
 from tests.unit.test_context import CONFIG, chc
 
 def der(label):
     return '-----BEGIN %s-----\n%s\n-----END %s-----\n' % (label, base64.b64encode(b'\x30\x03\x02\x01\x01').decode(), label)
 
 PEM = der('CERTIFICATE') + der('PRIVATE KEY')
-PEM_2 = der('CERTIFICATE') + der('CERTIFICATE') + der('PRIVATE KEY')
 
 
 def bare_proxy(cls, ctx, *args):
@@ -171,30 +171,46 @@ class ReloadFailure(unittest.TestCase):
         return self.outcome(self.server.replace_server_certificate, 'k1', body,
                             request=request('/certificates/k1', 'application/x-pem-file'))[0]
 
+    @staticmethod
+    def bundle():
+        # a certificate with its key, made by openssl: the bundle of a replacement is parsed (certificate_bundle_problem), so it has to be a real one
+        cert, key = certificate_and_key()
+        return cert + key
+
+    @staticmethod
+    def bundle_2():
+        cert, key = certificate_and_key()
+        ca, _ = certificate_and_key('secp384r1', cn='ca.example.net')
+        return cert + ca + key
+
+    @unittest.skipUnless(HAVE_OPENSSL, 'no openssl program')
     def test_certificate_replace_with_a_reload_that_is_not_applied_is_500_and_keeps_the_previous_bundle(self):
-        self.ctx.addCertificate('k1', PEM)
+        self.ctx.addCertificate('k1', self.bundle())
         for result in self.FAILURES:
             with self.subTest(result=result):
                 proxy = self.proxy(result)
-                self.assertEqual(self.put_certificate(PEM_2), 500)
-                self.assertEqual(self.ctx.certificateContents('k1'), PEM)
+                self.assertEqual(self.put_certificate(self.bundle_2()), 500)
+                self.assertEqual(self.ctx.certificateContents('k1'), self.bundle())
                 self.assertEqual(proxy.reloads, 2)
 
+    @unittest.skipUnless(HAVE_OPENSSL, 'no openssl program')
     def test_certificate_replace_with_an_applied_reload_is_200(self):
-        self.ctx.addCertificate('k1', PEM)
+        self.ctx.addCertificate('k1', self.bundle())
         self.proxy(True)
-        self.assertEqual(self.put_certificate(PEM_2), 200)
-        self.assertEqual(self.ctx.certificateContents('k1'), PEM_2)
+        self.assertEqual(self.put_certificate(self.bundle_2()), 200)
+        self.assertEqual(self.ctx.certificateContents('k1'), self.bundle_2())
 
+    @unittest.skipUnless(HAVE_OPENSSL, 'no openssl program')
     def test_certificate_replace_without_a_running_proxy_is_200(self):
         # the reload of the real proxy answers True when no nginx runs (the configuration is written at the start)
-        self.ctx.addCertificate('k1', PEM)
+        self.ctx.addCertificate('k1', self.bundle())
         self.ctx.setWebProxy(bare_proxy(OpenRestyWebProxy, self.ctx))
-        self.assertEqual(self.put_certificate(PEM_2), 200)
+        self.assertEqual(self.put_certificate(self.bundle_2()), 200)
 
+    @unittest.skipUnless(HAVE_OPENSSL, 'no openssl program')
     def test_identical_certificate_with_crlf_line_ends_is_204(self):
         # clause 4.5.2.5: a replacement bundle identical to the current one is answered with 204, line ends included
-        crlf = PEM.replace('\n', '\r\n')
+        crlf = self.bundle().replace('\n', '\r\n')
         self.ctx.addCertificate('k1', crlf)
         proxy = self.proxy(True)
         self.assertEqual(self.put_certificate(crlf), 204)
