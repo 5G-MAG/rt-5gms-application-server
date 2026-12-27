@@ -54,6 +54,22 @@ class Values(unittest.TestCase):
             with self.subTest(mapped=mapped):
                 self.refused('^/a/', mapped)
 
+    def test_a_reference_to_a_group_that_the_pattern_does_not_have_is_refused(self):
+        # the numbers above the groups of the pattern are the groups that the AS adds to the rule for the rest of the path, which a reference would then name
+        for pattern, mapped in (('^/a/', '/b/$1/'), ('^/a/(.*)/', '/b/$2/'), ('a/(.*)/', 'b/$2/'), ('^/(a)/(b)/', '/c/$3/'), ('a/', '$1')):
+            with self.subTest(pattern=pattern, mapped=mapped):
+                self.refused(pattern, mapped)
+
+    def test_the_ninth_group_of_a_pattern_that_does_not_start_with_a_caret_cannot_be_referred_to(self):
+        # the rule has the group of the AS in front of those of the pattern, and nginx names no group above $9
+        nine = 'a/' + '(x)' * 9 + '/'
+        self.refused(nine, 'b/$9/')
+        for pattern, mapped in (('a/' + '(x)' * 8 + '/', 'b/$8/'), ('^/a/' + '(x)' * 9 + '/', '/b/$9/')):
+            with self.subTest(pattern=pattern, mapped=mapped):
+                self.ctx.addContentHostingConfiguration('c1', with_rule(pattern, mapped))
+                self.ctx.deleteContentHostingConfiguration('c1')
+                self.ctx.forgetDestroyedContentHostingConfiguration('c1')
+
     def test_a_rule_of_plain_values_and_a_reference_to_a_group_are_accepted(self):
         for pattern, mapped in (('^/a/', '/b/'), ('^/a/(.*)/', '/b/$1/'), ('seg/', '1/'), ('.*/a/$', '/first/')):
             with self.subTest(pattern=pattern, mapped=mapped):
@@ -80,6 +96,28 @@ class Served(unittest.TestCase):
         proxy = Proxy({'c1': chc_dict(origin.port, dist={'pathRewriteRules': [{'requestPathPattern': '^/v1/(.*)/$', 'mappedPath': '/video/$1/'}]})})
         self.addCleanup(proxy.stop)
         self.assertEqual(proxy.get('as.example.net', '/m4d/ps1/v1/a/seg.m4s')[0], 200)
+
+    def served(self, pattern, mapped, request_path, origin_path):
+        '''The status of a request to the web proxy, and the path that the origin got, for a rule at the distribution baseURL http://as.example.net/m4d/ps1/'''
+        origin = Origin()
+        self.addCleanup(origin.stop)
+        origin.routes = {origin_path: origin.answer(200, {}, b'segment')}
+        proxy = Proxy({'c1': chc_dict(origin.port, dist={'pathRewriteRules': [{'requestPathPattern': pattern, 'mappedPath': mapped}]})})
+        self.addCleanup(proxy.stop)
+        status = proxy.get('as.example.net', request_path)[0]
+        return status, [entry[1] for entry in origin.log]
+
+    def test_a_reference_to_a_group_of_a_pattern_that_does_not_start_with_a_caret_is_the_group_that_the_pattern_has(self):
+        # the pattern is the one that the Media Application Provider wrote: its first group is $1 (TS 26.510 table 8.8.3.1-1 names no reference at all, so
+        # the numbering of the groups of the pattern as written is the choice)
+        self.assertEqual(self.served('v1/(.*)/', 'video/$1/', '/m4d/ps1/v1/a/seg.m4s', '/media/video/a/seg.m4s'), (200, ['/media/video/a/seg.m4s']))
+        # two groups, the second first
+        self.assertEqual(self.served('v1/([a-z]+)/([0-9]+)/', 'video/$2/$1/', '/m4d/ps1/v1/abc/42/seg.m4s', '/media/video/42/abc/seg.m4s'),
+                         (200, ['/media/video/42/abc/seg.m4s']))
+
+    def test_a_reference_to_a_group_of_a_pattern_that_starts_with_a_caret_is_as_before(self):
+        self.assertEqual(self.served('^/v1/([a-z]+)/([0-9]+)/', '/video/$2/$1/', '/m4d/ps1/v1/abc/42/seg.m4s', '/media/video/42/abc/seg.m4s'),
+                         (200, ['/media/video/42/abc/seg.m4s']))
 
 
 if __name__ == '__main__':

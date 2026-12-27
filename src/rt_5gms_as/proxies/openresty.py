@@ -487,7 +487,10 @@ class OpenRestyLocationConfig(object):
             # (TS 26.512 V19.3.0 clause 7.6.4.2: the rules apply to the path segments after the baseURL, so the head starts with the service
             # location and the pattern cannot match inside it)
             rule_regex = '^(?<m4d_path_head>' + regex.escape(self.path_prefix[:-1]) + '.*?)' + rule_regex
-            replace = '${m4d_path_head}' + replace
+            # the group of the head is the first one of the rule that nginx gets, so the groups of the pattern as the Media Application Provider wrote it are
+            # one number higher there: $1 of the mappedPath is the first group of the pattern, which is $2 of the rule (implementation choice, the
+            # specification names no reference to a group; Context refuses $9 here, which nginx cannot name once it is shifted)
+            replace = '${m4d_path_head}' + regex.sub(r'\$([1-9])', lambda match: '$' + str(int(match.group(1)) + 1), replace)
             brackets += 1
         if rule_regex[-1] != '$':
             rule_regex = rule_regex + '([^?#]*/)?'

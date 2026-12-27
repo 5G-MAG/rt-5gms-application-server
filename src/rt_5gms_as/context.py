@@ -823,11 +823,20 @@ class Context(object):
             if pattern == '' or '"' in pattern or '\n' in pattern or '\r' in pattern or pattern.endswith('\\'):
                 raise Context.ValueError('The requestPathPattern has to be a regular expression that is not empty, without a quotation mark or line end', where + '.requestPathPattern')
             try:
-                regex.compile(pattern)
+                groups = regex.compile(pattern).groups
             except regex.error:
                 raise Context.ValueError('The requestPathPattern has to be a regular expression', where + '.requestPathPattern')
             if self.__UNSAFE_REPLACEMENT.search(rule.mapped_path):
                 raise Context.ValueError('The mappedPath has no quotation mark or line end, and a dollar sign only as a reference to a group of the pattern ($1 to $9)', where + '.mappedPath')
+            # $1 is the first group of the pattern as it is written (the groups that the AS adds to the rule come after the ones of the pattern, or in front of
+            # them for a pattern that does not start with ^, see OpenRestyLocationConfig.addRewriteRule): a number above the groups of the pattern would name one of
+            # the groups of the AS, and the group in front moves the ninth group of a pattern that does not start with ^ out of what the web proxy can name
+            # (implementation choice, the specification names no reference to a group)
+            for reference in (int(number) for number in re.findall(r'\$([1-9])', rule.mapped_path)):
+                if reference > groups:
+                    raise Context.ValueError('The mappedPath refers to the group $%d, which the requestPathPattern does not have' % reference, where + '.mappedPath')
+                if reference == 9 and pattern[0] != '^':
+                    raise Context.ValueError('The mappedPath cannot refer to the group $9 of a requestPathPattern that does not start with ^', where + '.mappedPath')
 
     # the characters of the path of a push ingest baseURL once decoded (it is written between quotation marks into the web proxy configuration)
     __PUSH_PATH = re.compile(r"^[A-Za-z0-9._~/:@+=,!&()*'-]*$")

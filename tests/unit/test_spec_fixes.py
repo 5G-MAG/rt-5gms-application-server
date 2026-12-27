@@ -57,6 +57,12 @@ class PathRewriteRules(unittest.TestCase):
         # found in the remainder: the first place in the remainder is the portion that is replaced
         self.assertEqual(apply_rewrite(locn.rewrite_rules[0], '/m4d/ps/x/ps/y/1.m4s'), '/m4d/ps/x//first/y/1.m4s')
 
+    def test_a_reference_to_a_group_is_a_group_of_the_pattern_as_it_is_written(self):
+        # the rule that nginx gets has the group of the head in front of the groups of a pattern that does not start with a caret, so the references move up by one
+        locn = self.location(('v1/([a-z]+)/([0-9]+)/', 'video/$2/$1/'), ('^/w1/([a-z]+)/', '/audio/$1/'))
+        self.assertEqual(apply_rewrite(locn.rewrite_rules[0], '/m4d/ps/v1/abc/42/1.m4s'), '/m4d/ps/video/42/abc/1.m4s')
+        self.assertEqual(apply_rewrite(locn.rewrite_rules[1], '/m4d/ps/w1/abc/1.m4s'), '/m4d/ps/audio/abc/1.m4s')
+
     def test_the_replacement_does_not_use_the_braced_number_that_nginx_reads_as_a_variable(self):
         locn = self.location(('a/', '/first/'), ('^/b/', '1/'))
         for regex, replace in locn.rewrite_rules:
