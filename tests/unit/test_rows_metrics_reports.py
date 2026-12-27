@@ -3,6 +3,7 @@
 # clients and a clock of the test, against a mock AF that records the HTTP requests it gets; and the whole AS (OpenResty, the samples socket, the reporter) with a mock AF that
 # listens on a port. The reports are checked against the pinned OpenAPI files. Each test carries the identifiers of the requirement rows that it proves.
 # License: 5G-MAG Public License (v1.0)
+import functools
 import http.server
 import json
 import os
@@ -29,6 +30,7 @@ UUID_2 = '8d3a1f20-c457-11e9-bb97-0800200c9a67'
 YAML_TYPOS = {'provisioingSessionId': 'provisioningSessionId'}
 
 
+@functools.lru_cache(maxsize=None)
 def load_yaml(name):
     for directory in SCHEMA_DIRS:
         path = os.path.join(directory, name)
