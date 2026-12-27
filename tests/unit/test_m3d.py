@@ -236,6 +236,23 @@ class AfAccess(unittest.TestCase):
         with self.assertRaises(m3d.AfError):
             run(client.request('GET', client.sai_url('e')))
 
+    def test_a_url_that_httpx_cannot_parse_is_an_error_of_the_request(self):
+        # httpx.InvalidURL is not an httpx.HTTPError: it ended the step of the loop instead of being a failed request
+        af = FakeAf()
+        client = self.client(af)
+        for url in ('http://[::1/x', 'http://a\x00b/x'):
+            with self.subTest(url=url):
+                with self.assertRaises(m3d.AfError):
+                    run(client.request('POST', url))
+        self.assertEqual(af.requests, [])
+
+    def test_a_token_url_that_httpx_cannot_parse_is_an_error_of_the_request(self):
+        af = FakeAf()
+        client = self.client(af, client_id='as1', client_secret='x', token_url='http://[::1/oauth2/token')
+        with self.assertRaises(m3d.AfError):
+            run(client.request('GET', client.sai_url('e')))
+        self.assertEqual(af.requests, [])
+
 
 class Reporting(unittest.TestCase):
     def setUp(self):
@@ -529,6 +546,18 @@ class Reporting(unittest.TestCase):
         self.clock.now += 100
         run(reporter.flush())
         self.assertEqual(len(self.af.reports()), 2)
+
+    def test_a_server_address_that_is_not_a_url_is_a_failed_request_and_the_report_is_kept_to_be_sent_again(self):
+        # TS 26.510 clause 5.3.5.2: the entity stores what it could not submit and reattempts; an address that httpx cannot parse is such a failure, and does not
+        # end the sending of the other reports of the step (implementation choice, the specification is silent about an address that is not a URL)
+        reporter = self.reporter(config_entry('object', serverAddresses=['http://[::1/3gpp-maf-session-handling/v1/']))
+        self.sample(reporter)
+        self.sample(reporter, sid='s2')
+        self.clock.now += 61
+        run(reporter.flush())
+        self.assertEqual(self.af.reports(), [])
+        # both reports of the step are kept, not only the first
+        self.assertEqual(len(reporter.export_state()['retry']), 2)
 
     def test_a_retry_after_that_is_not_a_number_of_seconds_is_the_default_delay(self):
         # TS 26.510 clause 5.3.5.2: the Retry-After header field of the 503 is optional; the value of a date, or one that is not made of the digits 0 to 9

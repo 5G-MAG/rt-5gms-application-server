@@ -400,7 +400,7 @@ class AfClient(object):
             answer = response.json()
             if response.status_code != 200 or not isinstance(answer.get('access_token'), str):
                 raise AfError('token endpoint answered %d' % response.status_code)
-        except (httpx.HTTPError, ValueError, AttributeError) as err:
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError, AttributeError) as err:
             raise AfError('no access token: %s' % err)
         self.__token = answer['access_token']
         # RFC 6749 clause 5.1: expires_in is seconds; renew a little early
@@ -420,7 +420,8 @@ class AfClient(object):
             headers = dict(base_headers, Authorization='Bearer ' + token) if token else base_headers
             try:
                 response = await self.__http.request(method, url, headers=headers, **kwargs)
-            except httpx.HTTPError as err:
+            except (httpx.HTTPError, httpx.InvalidURL) as err:
+                # httpx.InvalidURL (an address of the Service Access Information that is not a URL) is not an httpx.HTTPError
                 raise AfError(str(err))
             if response.status_code != 401 or (self.__credentials is None and self.__capif is None):
                 break
