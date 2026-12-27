@@ -483,7 +483,12 @@ class M3Server:
         if ctx.wasCertificateDestroyed(afResourceId):
             raise ProblemException(status_code=410, title='Certificate Gone', instance=request.url.path)
         ctx.appLog().info("Adding certificate %s..."%(afResourceId))
-        ctx.addCertificate(afResourceId, body)
+        try:
+            ctx.addCertificate(afResourceId, body)
+        except OSError as err:
+            # the bundle is written to a file of its own, so nothing is left of it (Context.__addCertificate)
+            ctx.appLog().error("The Server Certificate %s could not be written: %s", afResourceId, err)
+            raise ProblemException(status_code=500, title='Internal Server Error', detail='The Server Certificate cannot be stored', instance=request.url.path)
         raise NoProblemException(status_code=201, media_type='application/json', headers={'Location': str(request.url)})
 
     async def replace_server_certificate(self, afResourceId, body, request=None):
@@ -501,12 +506,21 @@ class M3Server:
         self.__check_pem(request, body)
         ctx.appLog().info("Attempting to update certificate %s..."%(afResourceId))
         previous = ctx.certificateContents(afResourceId)
-        if not ctx.updateCertificate(afResourceId, body):
+        try:
+            changed = ctx.updateCertificate(afResourceId, body)
+        except OSError as err:
+            # the bundle in use stays (Context.__addCertificate writes the new one to a file of its own and renames it when it is complete)
+            ctx.appLog().error("The Server Certificate %s could not be written: %s", afResourceId, err)
+            raise ProblemException(status_code=500, title='Internal Server Error', detail='The Server Certificate cannot be stored', instance=request.url.path)
+        if not changed:
             raise NoProblemException(status_code=204, media_type='application/json')
         # Certificate changed, reload proxy server to pick up new cert
         if not await self.__reload(ctx, afResourceId):
             # the new bundle is not kept: the state is the one immediately before the operation
-            ctx.updateCertificate(afResourceId, previous)
+            try:
+                ctx.updateCertificate(afResourceId, previous)
+            except OSError as err:
+                ctx.appLog().error("The Server Certificate %s could not be put back: %s", afResourceId, err)
             await self.__reload(ctx, afResourceId)
             raise ProblemException(status_code=500, title='Internal Server Error', detail='The web proxy cannot use this certificate', instance=request.url.path)
         raise NoProblemException(status_code=200, media_type='application/json')
