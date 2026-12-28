@@ -541,6 +541,10 @@ class M3Server:
         except Context.ConfigError as err:
             # Only complains if certificate is still in use
             raise ProblemException(status_code=409, title='Certificate still in use', detail=str(err), instance=request.url.path)
+        except OSError as err:
+            # the certificate is still there and is not recorded as destroyed (Context.__delCertificate)
+            ctx.appLog().error("The Server Certificate %s could not be destroyed: %s", afResourceId, err)
+            raise ProblemException(status_code=500, title='Internal Server Error', detail='The Server Certificate cannot be removed', instance=request.url.path)
         raise NoProblemException(status_code=204, media_type='application/json')
 
     #### Content Preparation Templates (TS 26.512 clause 4.5.3) ####

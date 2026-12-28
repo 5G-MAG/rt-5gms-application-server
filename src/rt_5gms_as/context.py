@@ -1241,9 +1241,23 @@ class Context(object):
             raise Context.ConfigError("No such certificate")
         if self.__certificateInUse(certificate_id):
             raise Context.ConfigError("Certificate still in use by a ContentHostingConfiguration or a ContentPublishingConfiguration, refusing to delete")
-        os.remove(self.__certificates.pop(certificate_id))
+        # TS 26.512 clause 4.5.2.6: the identifier of a destroyed Server Certificate cannot be used again, also after a restart. The record is
+        # written first and the file removed after it, so that a record that cannot be written or a file that cannot be removed leaves the certificate in
+        # place and not recorded (implementation choice, the specification is silent about a certificate that cannot be destroyed)
+        already = certificate_id in self.__destroyed_certificates
         self.__destroyed_certificates.add(certificate_id)
-        self.__saveDestroyedIdentifiers()
+        try:
+            self.__saveDestroyedIdentifiers()
+            os.remove(self.__certificates[certificate_id])
+        except OSError:
+            if not already:
+                self.__destroyed_certificates.discard(certificate_id)
+                try:
+                    self.__saveDestroyedIdentifiers()
+                except OSError:
+                    pass
+            raise
+        del self.__certificates[certificate_id]
         return True
 
     def __loadCachedCertificates(self, force: bool = False):
