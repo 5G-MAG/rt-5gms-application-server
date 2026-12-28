@@ -450,6 +450,14 @@ class OpenRestyLocationConfig(object):
         ret += f'{prefix}}}\n'
         return ret
 
+    @staticmethod
+    def __ends_with_anchor(pattern: str) -> bool:
+        '''True if the pattern ends in a dollar sign that anchors it at the end of the path; one that a backslash escapes (an odd number of backslashes in front
+        of it) is the character of the path, so the pattern has no end anchor then'''
+        if pattern[-1] != '$':
+            return False
+        return (len(pattern) - 1 - len(pattern[:-1].rstrip('\\'))) % 2 == 0
+
     def __transform_rewrite_rules(self, rule_regex, replace):
         '''Modify the rewrite rule to work in nginx
 
@@ -492,7 +500,7 @@ class OpenRestyLocationConfig(object):
             # one number higher there: $1 of the mappedPath is the first group of the pattern, which is $2 of the rule (implementation choice, the
             # specification names no reference to a group; Context refuses $9 here, which nginx cannot name once it is shifted)
             replace = '${m4d_path_head}' + regex.sub(r'\$([1-9])', lambda match: '$' + str(int(match.group(1)) + 1), replace)
-        if rule_regex[-1] != '$':
+        if not self.__ends_with_anchor(rule_regex):
             # the path segments after the matched portion up to the final "/" (the group is always in the match, empty if there are none)
             rule_regex = rule_regex + '(?<m4d_path_dir>(?:[^?#]*/)?)'
             replace = replace + '${m4d_path_dir}'
