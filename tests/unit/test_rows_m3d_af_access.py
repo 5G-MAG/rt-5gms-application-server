@@ -170,9 +170,9 @@ class Authorization(CmcdRig):
         self.assertEqual(self.data_of(reports), {('mrc-object', 'r1'): {'cmcdObjectInfo': {'br': 1}}, ('mrc-object', 'r2'): {'cmcdObjectInfo': {'br': 2}}})
         self.assertGreater(len(self.af.issued), issued)
         self.assertTrue(self.af.rejected)
-        # the report was accepted with a token that came after the first one
-        self.assertEqual(self.af.header_of('POST', API + '/provisioning-sessions/')['authorization'], 'Bearer ' + self.af.issued[-1])
-        self.assertNotEqual(self.af.issued[-1], 'tok-1')
+        # the report was accepted with a token that the token endpoint handed out after the first one (the AS may fetch more than one new token while the
+        # requests that it has in hand are refused, so it is not always the last one that was handed out)
+        self.assertIn(self.af.header_of('POST', API + '/provisioning-sessions/')['authorization'], ['Bearer ' + token for token in self.af.issued[1:]])
 
 
 class ServiceAccessInformationRequests(CmcdRig):
