@@ -301,7 +301,8 @@ class M3Server:
             ctx.appLog().error("The web proxy could not use the Content Hosting Configuration %s: %s", afResourceId, err)
             ok = False
         if not ok:
-            ctx.deleteContentHostingConfiguration(afResourceId)
+            # a creation that is taken back is not a destruction: nothing is recorded
+            ctx.deleteContentHostingConfiguration(afResourceId, record=False)
             ctx.forgetDestroyedContentHostingConfiguration(afResourceId)
             await self.__reload(ctx, afResourceId)
             raise ProblemException(status_code=500, title='Internal Server Error', detail='The web proxy cannot realise this Content Hosting Configuration', instance=request.url.path)
@@ -359,7 +360,12 @@ class M3Server:
         # refers to an error, clause 4.5.4.6 (the operation) lists none and gives no status for it; the clause of the operation wins, so it is destroyed
         ctx.appLog().info("Deleting content hosting configuration %s..."%(afResourceId))
         wp = ctx.webProxy()
-        ctx.deleteContentHostingConfiguration(afResourceId)
+        try:
+            ctx.deleteContentHostingConfiguration(afResourceId)
+        except OSError as err:
+            # the configuration is still there and is not recorded as destroyed (Context.__delContentHostingConfiguration)
+            ctx.appLog().error("The Content Hosting Configuration %s could not be destroyed: %s", afResourceId, err)
+            raise ProblemException(status_code=500, title='Internal Server Error', detail='The Content Hosting Configuration cannot be destroyed', instance=request.url.path)
         self.__forget_change('hosting', afResourceId)
         # the resource is destroyed from here on (a later request gets 410); a proxy that cannot follow is reported, and the
         # next reload brings it in line because its configuration is written from the stored state

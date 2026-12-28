@@ -375,14 +375,17 @@ class Context(object):
             return None
         return self.__addContentHostingConfiguration(provisioning_session_id, content_hosting_configuration, force=False)
 
-    def deleteContentHostingConfiguration(self, provisioning_session_id: str):
+    def deleteContentHostingConfiguration(self, provisioning_session_id: str, record: bool = True):
         '''
         Delete a content hosting configuration
 
-        Returns True if a configuration was removed and False otherwise.
+        Returns True if a configuration was removed and False otherwise. The identifier of a destroyed configuration cannot be used again (TS 26.512 clause 4.5.4.6),
+        also after a restart: it is recorded, and the configuration stays (OSError) when the record cannot be written. A creation that is taken back is not a
+        destruction and leaves no trace: it is removed with *record* False.
         '''
+        removed = self.__delContentHostingConfiguration(provisioning_session_id, record)
         self.__mbs_delivery.pop(provisioning_session_id, None)
-        return self.__delContentHostingConfiguration(provisioning_session_id)
+        return removed
 
     def mbstfAddresses(self):
         '''The addresses of the MBSTF as networks in the CIDR form (option mbstf_addresses, comma separated addresses or prefixes): the only sources that a
@@ -1103,19 +1106,31 @@ class Context(object):
         if path.startswith('/') or self.__URL_PATH.match(path) is None or any(seg in ('.', '..') for seg in path.split('/')) or path == '' or path.endswith('/'):
             raise Context.ValueError('The relativePath has to be a path of plain segments, without a scheme or a leading forward slash, to a document', where + '.relativePath')
 
-    def __delContentHostingConfiguration(self, provisioning_session_id: str):
+    def __delContentHostingConfiguration(self, provisioning_session_id: str, record: bool = True):
         '''Delete a ContentHostingConfiguration
 
         Deletes the ContentHostingConfiguration for the given provisioning
-        session.
+        session. The identifier is recorded as destroyed first and the configuration is taken out after it, so that a record that cannot be written leaves the
+        configuration in place and not recorded (implementation choice, the specification is silent about a configuration that cannot be destroyed).
         '''
         if provisioning_session_id not in self.__provisioning_sessions:
             return False
+        if record:
+            already = provisioning_session_id in self.__destroyed_content_hosting_configurations
+            self.__destroyed_content_hosting_configurations.add(provisioning_session_id)
+            try:
+                self.__saveDestroyedIdentifiers()
+            except OSError:
+                if not already:
+                    self.__destroyed_content_hosting_configurations.discard(provisioning_session_id)
+                    try:
+                        self.__saveDestroyedIdentifiers()
+                    except OSError:
+                        pass
+                raise
         # Since the CHC is the only thing we store here, just delete the whole
         # entry.
         del self.__provisioning_sessions[provisioning_session_id]
-        self.__destroyed_content_hosting_configurations.add(provisioning_session_id)
-        self.__saveDestroyedIdentifiers()
         return True
 
     def __destroyedIdentifiersFile(self):
