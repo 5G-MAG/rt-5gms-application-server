@@ -26,7 +26,7 @@ class PatternTheWebProxyCannotCompile(RealAS):
                 started = time.time()
                 bad = self.provision(expect=400, dist=rule(pattern))
                 document = problem_of(self, bad.response, 400)
-                self.assertTrue(any(p['param'].endswith('pathRewriteRules[0].requestPathPattern') for p in document['invalidParams']), document)
+                self.assertEqual([p['param'] for p in document['invalidParams']], ['/distributionConfigurations/0/pathRewriteRules/0/requestPathPattern'], document)
                 self.assertLess(time.time() - started, 3, 'the answer waited for the web proxy to reload')
                 self.assertEqual(self.server.m3.get('/content-hosting-configurations/' + bad.id + '/active').status_code, 404)
                 self.assertEqual(self.m4d(other, 'seg.m4s')[0], 200)

@@ -29,7 +29,7 @@ class Values(unittest.TestCase):
     def refused(self, pattern, mapped):
         with self.assertRaises(Context.ValueError) as caught:
             self.ctx.addContentHostingConfiguration('c1', with_rule(pattern, mapped))
-        self.assertTrue(caught.exception.args[1].startswith('distributionConfigurations.pathRewriteRules'), caught.exception.args)
+        self.assertTrue(caught.exception.args[1].startswith('distributionConfigurations[0].pathRewriteRules'), caught.exception.args)
         self.assertFalse(self.ctx.haveContentHostingConfiguration('c1'))
 
     def test_a_quotation_mark_or_a_line_end_in_the_mapped_path_would_end_the_string_of_the_directive(self):
@@ -91,7 +91,7 @@ class Values(unittest.TestCase):
         chc['distributionConfigurations'].append(distribution)
         with self.assertRaises(Context.ValueError) as caught:
             self.ctx.addContentHostingConfiguration('c1', CHC.model_validate(chc))
-        self.assertTrue(caught.exception.args[1].startswith('distributionConfigurations.pathRewriteRules'), caught.exception.args)
+        self.assertTrue(caught.exception.args[1].startswith('distributionConfigurations[1].pathRewriteRules'), caught.exception.args)
 
 
 @unittest.skipUnless(HAVE_NGINX, 'no openresty binary')

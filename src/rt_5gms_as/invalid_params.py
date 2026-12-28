@@ -14,6 +14,7 @@ claim that the access token lacks is 'access-token-claim: ' and its name. The ta
 XML document: an error of the whole body has no entry of invalidParams, and what has no form keeps the text that its origin gives.
 '''
 from typing import Any, Dict, Iterable, List, Optional
+import re
 
 
 def pointer_of_location(tokens: Iterable[Any]) -> str:
@@ -51,4 +52,24 @@ def of_validation_errors(errors: Iterable[Dict[str, Any]]) -> List[Dict[str, str
         param = param_of_location(err.get('loc', []), err.get('type'))
         if param is not None:
             entries.append({'param': param, 'reason': str(err.get('msg', ''))})
+    return entries
+
+
+_ATTRIBUTE_TOKEN = re.compile(r'\[(\d+)\]|([^.\[\]]+)')
+
+
+def pointer_of_attribute(text: str) -> str:
+    '''The JSON Pointer of an attribute that a validator of the AS names by text: the names joined by '.', and an array index in brackets ('a[0].b' is '/a/0/b');
+    the text '.' is the whole document, whose pointer is the empty string'''
+    return pointer_of_location(match.group(1) or match.group(2) for match in _ATTRIBUTE_TOKEN.finditer(text))
+
+
+def of_attributes(problems: Iterable[Dict[str, str]]) -> List[Dict[str, str]]:
+    '''The entries of invalidParams for the problems that the validators of the AS find in a JSON body (each is a dictionary with the attribute as text in param, see
+    pointer_of_attribute(), and the reason); a problem of the whole document gives no entry'''
+    entries = []
+    for problem in problems:
+        pointer = pointer_of_attribute(problem['param'])
+        if pointer:
+            entries.append(dict(problem, param=pointer))
     return entries

@@ -729,17 +729,17 @@ class Context(object):
         if push:
             self.__checkPushIngest(chc)
         # TS 26.510 V19.2.0 clause 5.2.8.2 (service chaining by push): a distribution that pushes to a downstream AS (mode PUSH) goes with a push ingest
-        for distrib in chc.distribution_configurations:
+        for didx, distrib in enumerate(chc.distribution_configurations):
             if distrib.mode == 'PUSH':
-                self.__checkPushDistribution(chc, distrib)
+                self.__checkPushDistribution(chc, distrib, didx)
         # The values below end up in the web proxy configuration: only what cannot change its structure is accepted
         self.__checkProxySafeValues(chc)
         # TS 26.512 clause 4.5.4.3: an invalid reference to another resource fails the operation with 400
-        for distrib in chc.distribution_configurations:
+        for didx, distrib in enumerate(chc.distribution_configurations):
             if distrib.content_preparation_template_id is not None and not self.contentPreparationTemplates().have(distrib.content_preparation_template_id):
-                raise Context.ValueError('Content Preparation Template %s not found'%(distrib.content_preparation_template_id), 'distributionConfigurations.contentPreparationTemplateId')
+                raise Context.ValueError('Content Preparation Template %s not found'%(distrib.content_preparation_template_id), f'distributionConfigurations[{didx}].contentPreparationTemplateId')
             if distrib.certificate_id is not None and not self.haveCertificate(distrib.certificate_id):
-                raise Context.ValueError('Certificate ID %s in ContentHostingConfiguration for provisioning session Id %s not found in certificates map'%(distrib.certificate_id, provisioning_session_id), 'distributionConfigurations.certificateId')
+                raise Context.ValueError('Certificate ID %s in ContentHostingConfiguration for provisioning session Id %s not found in certificates map'%(distrib.certificate_id, provisioning_session_id), f'distributionConfigurations[{didx}].certificateId')
         # TS 26.510 clause 8.8.3.1: a distribution that names an Edge Resources Configuration is supported by a Media AS realised as EAS instances;
         # an AS that is not edge-enabled (it does not register as an EAS) cannot be one
         for distrib in chc.distribution_configurations:
@@ -816,7 +816,7 @@ class Context(object):
     # does the path that is requested from the origin would depend on the request)
     __UNSAFE_REPLACEMENT = re.compile(r'["\r\n]|\$(?![1-9])')
 
-    def __checkPathRewriteRules(self, distrib):
+    def __checkPathRewriteRules(self, distrib, didx):
         '''Check the path rewrite rules of a distribution configuration, which end up in rewrite directives of the web proxy configuration
 
         implementation choice (the specification is silent): TS 26.510.0 table 8.8.3.1-1 describes mappedPath as a replacement for the matched portion
@@ -824,7 +824,7 @@ class Context(object):
         other uses of the dollar sign are refused, as are the characters that cannot be written into the directive.
         '''
         for ridx, rule in enumerate(distrib.path_rewrite_rules or []):
-            where = f'distributionConfigurations.pathRewriteRules[{ridx}]'
+            where = f'distributionConfigurations[{didx}].pathRewriteRules[{ridx}]'
             pattern = rule.request_path_pattern
             if pattern == '' or '"' in pattern or '\n' in pattern or '\r' in pattern or ends_in_unpaired_backslash(pattern):
                 raise Context.ValueError('The requestPathPattern has to be a regular expression that is not empty, without a quotation mark or line end', where + '.requestPathPattern')
@@ -872,24 +872,24 @@ class Context(object):
         if self.__PUSH_PATH.match(path) is None or not path.startswith('/') or any(seg in ('.', '..') for seg in path.split('/')) or '//' in path:
             raise Context.ValueError('The path of a push ingest baseURL has to be made of plain segments (no empty, dot or dot-dot segment)', 'ingestConfiguration.baseURL')
 
-    def __checkPushDistribution(self, chc, distrib):
+    def __checkPushDistribution(self, chc, distrib, didx):
         '''Check a distribution configuration of mode PUSH: this AS pushes the content to the downstream AS whose ingest baseURL is its baseURL
 
         TS 26.510 V19.2.0 table 8.8.3.1-1 and clause 5.2.8.2: the upstream configuration ingests by push, and a distribution that pushes has no
         canonicalDomainName, domainNameAlias or entryPoint. Raises Context.ValueError (400) or Context.ConfigError (500).
         '''
         if not self.isPushIngest(chc):
-            raise Context.ValueError('A distribution of mode PUSH needs an ingest configuration of mode PUSH', 'distributionConfigurations.mode')
+            raise Context.ValueError('A distribution of mode PUSH needs an ingest configuration of mode PUSH', f'distributionConfigurations[{didx}].mode')
         for name, value in (('canonicalDomainName', distrib.canonical_domain_name), ('domainNameAlias', distrib.domain_name_alias), ('entryPoint', distrib.entry_point)):
             if value is not None:
-                raise Context.ValueError('A distribution of mode PUSH has no %s' % name, 'distributionConfigurations.' + name)
+                raise Context.ValueError('A distribution of mode PUSH has no %s' % name, f'distributionConfigurations[{didx}].{name}')
         base = urlparse(str(distrib.base_url))
         path = unquote(base.path or '/')
         if base.query or base.fragment or not base.hostname or self.__HOSTNAME.match(base.hostname) is None or self.__PUSH_PATH.match(path) is None \
                 or any(seg in ('.', '..') for seg in path.split('/')):
-            raise Context.ValueError('The baseURL of a distribution of mode PUSH has to be the ingest baseURL of the downstream AS: an http or https URL with a plain host name and path and no query', 'distributionConfigurations.baseURL')
+            raise Context.ValueError('The baseURL of a distribution of mode PUSH has to be the ingest baseURL of the downstream AS: an http or https URL with a plain host name and path and no query', f'distributionConfigurations[{didx}].baseURL')
         if base.scheme not in ('http', 'https'):
-            raise Context.ValueError('The baseURL of a distribution of mode PUSH has to be an http or https URL', 'distributionConfigurations.baseURL')
+            raise Context.ValueError('The baseURL of a distribution of mode PUSH has to be an http or https URL', f'distributionConfigurations[{didx}].baseURL')
 
     @classmethod
     def isPushIngest(cls, chc) -> bool:
@@ -909,46 +909,46 @@ class Context(object):
                 or not self.isProxySafeQuery(str(chc.ingest_configuration.base_url).partition('?')[2]):
             # TS 26.510 V19.2.0 clause 8.8.3.1: an AbsoluteUrl (RFC 3986 clause 4.3 absolute-URI) has an optional query and no fragment
             raise Context.ValueError('The ingest baseURL has to be an http or https URL with a plain host name and path and a query of unreserved, percent-encoded or sub-delimiter characters (no $ or ;)', 'ingestConfiguration.baseURL')
-        for distrib in chc.distribution_configurations:
-            self.__checkPathRewriteRules(distrib)
+        for didx, distrib in enumerate(chc.distribution_configurations):
+            self.__checkPathRewriteRules(distrib, didx)
             if distrib.mode == 'PUSH':
                 # no service location: checked by __checkPushDistribution
                 continue
             if distrib.canonical_domain_name is None or self.__HOSTNAME.match(distrib.canonical_domain_name) is None:
-                raise Context.ValueError('The canonicalDomainName has to be a host name', 'distributionConfigurations.canonicalDomainName')
+                raise Context.ValueError('The canonicalDomainName has to be a host name', f'distributionConfigurations[{didx}].canonicalDomainName')
             if distrib.domain_name_alias is not None and self.__HOSTNAME.match(distrib.domain_name_alias) is None:
-                raise Context.ValueError('The domainNameAlias has to be a host name', 'distributionConfigurations.domainNameAlias')
+                raise Context.ValueError('The domainNameAlias has to be a host name', f'distributionConfigurations[{didx}].domainNameAlias')
             dpath = urlparse(str(distrib.base_url)).path
             if self.__URL_PATH.match(dpath or '') is None:
-                raise Context.ValueError('The path of the baseURL has no characters that a web proxy configuration could take for syntax', 'distributionConfigurations.baseURL')
+                raise Context.ValueError('The path of the baseURL has no characters that a web proxy configuration could take for syntax', f'distributionConfigurations[{didx}].baseURL')
             # the web proxy matches the decoded request path, so the path of the baseURL is the location once its percent-encoded characters are decoded (as the
             # path of a push ingest baseURL and of an egest baseURL are): the decoded path is what is checked, for the characters that a configuration could
             # take for syntax (a percent sign that is left is one too) and below for the segments. Implementation choice (the specification is silent): a
             # decoded path with such a character is refused.
             decoded = unquote(dpath or '')
             if self.__DECODED_URL_PATH.match(decoded) is None:
-                raise Context.ValueError('The path of the baseURL has no characters that a web proxy configuration could take for syntax, once its percent-encoded characters are decoded', 'distributionConfigurations.baseURL')
+                raise Context.ValueError('The path of the baseURL has no characters that a web proxy configuration could take for syntax, once its percent-encoded characters are decoded', f'distributionConfigurations[{didx}].baseURL')
             # the path is the prefix of a location, which the web proxy matches against the request path after merging the repeated slashes: a location with
             # an empty segment is reached by no request (the type of the baseURL resolves the dot segments, so they only arrive here from a value that it did not
             # parse, or as an encoded slash). Implementation choice (the specification is silent): the path of a baseURL that names a location no request can
             # reach is refused.
             if '//' in decoded or any(segment in ('.', '..') for segment in decoded.split('/')):
-                raise Context.ValueError('The path of the baseURL has to be made of plain segments (no empty, dot or dot-dot segment)', 'distributionConfigurations.baseURL')
+                raise Context.ValueError('The path of the baseURL has to be made of plain segments (no empty, dot or dot-dot segment)', f'distributionConfigurations[{didx}].baseURL')
             for cidx, cache in enumerate(distrib.caching_configurations or []):
                 if not self.__regexSafe(cache.url_pattern_filter):
-                    raise Context.ValueError('The urlPatternFilter has to be a regular expression without a quotation mark or line end', f'distributionConfigurations.cachingConfigurations[{cidx}].urlPatternFilter')
+                    raise Context.ValueError('The urlPatternFilter has to be a regular expression without a quotation mark or line end', f'distributionConfigurations[{didx}].cachingConfigurations[{cidx}].urlPatternFilter')
             sig = distrib.url_signature
             if sig is not None:
                 # TS 26.510 V19.2.0 table 8.8.3.1-1: urlSignature
                 if not self.__regexSafe(sig.url_pattern):
-                    raise Context.ValueError('The urlPattern has to be a regular expression without a quotation mark or line end', 'distributionConfigurations.urlSignature.urlPattern')
+                    raise Context.ValueError('The urlPattern has to be a regular expression without a quotation mark or line end', f'distributionConfigurations[{didx}].urlSignature.urlPattern')
                 if not 6 <= len(sig.passphrase) <= 50:
-                    raise Context.ValueError('The passphrase has between 6 and 50 characters', 'distributionConfigurations.urlSignature.passphrase')
+                    raise Context.ValueError('The passphrase has between 6 and 50 characters', f'distributionConfigurations[{didx}].urlSignature.passphrase')
                 if sig.use_ip_address and not sig.ip_address_name:
-                    raise Context.ValueError('ipAddressName is needed when useIPAddress is true', 'distributionConfigurations.urlSignature.ipAddressName')
-                for name in (sig.token_name, sig.passphrase_name, sig.token_expiry_name, sig.ip_address_name):
+                    raise Context.ValueError('ipAddressName is needed when useIPAddress is true', f'distributionConfigurations[{didx}].urlSignature.ipAddressName')
+                for attribute, name in (('tokenName', sig.token_name), ('passphraseName', sig.passphrase_name), ('tokenExpiryName', sig.token_expiry_name), ('ipAddressName', sig.ip_address_name)):
                     if name is not None and re.match(r'^[A-Za-z0-9_.~-]+$', name) is None:
-                        raise Context.ValueError('A parameter name has only unreserved URL characters', 'distributionConfigurations.urlSignature')
+                        raise Context.ValueError('A parameter name has only unreserved URL characters', f'distributionConfigurations[{didx}].urlSignature.{attribute}')
             if distrib.geo_fencing is not None:
                 # TS 26.512 V19.3.0 clause 7.6.4.6: the zone of a UE is known to the AS only through the operator's tables of address ranges: of the
                 # countries (option geo_ranges_file) for the locator type ISO 3166, of the tracking areas (option geo_tracking_areas_file) for the
@@ -958,15 +958,15 @@ class Context(object):
                 locator_type = distrib.geo_fencing.locator_type
                 if locator_type == GEO_LOCATOR_ISO3166:
                     if not self.getConfigVar('5gms_as', 'geo_ranges_file', ''):
-                        raise Context.ValueError('Geofencing needs the AS option geo_ranges_file (the address ranges of the countries)', 'distributionConfigurations.geoFencing')
+                        raise Context.ValueError('Geofencing needs the AS option geo_ranges_file (the address ranges of the countries)', f'distributionConfigurations[{didx}].geoFencing')
                 elif locator_type == GEO_LOCATOR_TRACKING_AREA_CODE:
                     if not self.getConfigVar('5gms_as', 'geo_tracking_areas_file', ''):
-                        raise Context.ValueError('Geofencing by tracking area code needs the AS option geo_tracking_areas_file (the address ranges of the tracking areas)', 'distributionConfigurations.geoFencing')
+                        raise Context.ValueError('Geofencing by tracking area code needs the AS option geo_tracking_areas_file (the address ranges of the tracking areas)', f'distributionConfigurations[{didx}].geoFencing')
                     for locator in distrib.geo_fencing.locators:
                         if not is_tracking_area_fqdn(locator):
-                            raise Context.ValueError('A locator of the type tracking area code is the FQDN of a Tracking Area Identity, tac-lb<TAC-low-byte>.tac-hb<TAC-high-byte>.tac.epc.mnc<MNC>.mcc<MCC>.3gppnetwork.org, of a TAC that is not reserved', 'distributionConfigurations.geoFencing.locators')
+                            raise Context.ValueError('A locator of the type tracking area code is the FQDN of a Tracking Area Identity, tac-lb<TAC-low-byte>.tac-hb<TAC-high-byte>.tac.epc.mnc<MNC>.mcc<MCC>.3gppnetwork.org, of a TAC that is not reserved', f'distributionConfigurations[{didx}].geoFencing.locators')
                 else:
-                    raise Context.ValueError('Only the locator types urn:3gpp:media-delivery:locator-type:iso3166 and urn:3gpp:media-delivery:locator-type:trackingAreaCode are supported', 'distributionConfigurations.geoFencing.locatorType')
+                    raise Context.ValueError('Only the locator types urn:3gpp:media-delivery:locator-type:iso3166 and urn:3gpp:media-delivery:locator-type:trackingAreaCode are supported', f'distributionConfigurations[{didx}].geoFencing.locatorType')
 
     def __addContentPublishingConfiguration(self, resource_id: str, cpc: ContentPublishingConfiguration, force: bool = True):
         '''Load a content publishing configuration

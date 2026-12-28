@@ -21,7 +21,7 @@ from tests.unit.nginx_rig import CONFIG, HAVE_NGINX, OPENRESTY, Origin, Proxy, c
 from tests.unit.test_conflicting_locations import WritingProxy, chc_at
 from tests.unit.test_reload_failure import bare_proxy, request
 
-BASE_URL = 'distributionConfigurations.baseURL'
+BASE_URL = 'distributionConfigurations[0].baseURL'
 
 
 class Paths(unittest.TestCase):

@@ -16,6 +16,7 @@
 
 from fastapi import Request
 from .exceptions import ProblemException, NoProblemException
+from .invalid_params import of_attributes
 from .context import Context
 from . import contentprocessing
 from . import mbs_delivery
@@ -175,7 +176,8 @@ class M3Server:
         problems = content_hosting_configuration_min_items(content_hosting_configuration) + \
             content_hosting_configuration_value_problems(content_hosting_configuration)
         if problems:
-            problem = ProblemException(status_code=400, title='Bad Request', detail='The request does not comply with the schema', instance=request.url.path, invalid_params=problems)
+            problem = ProblemException(status_code=400, title='Bad Request', detail='The request does not comply with the schema', instance=request.url.path,
+                                       invalid_params=of_attributes(problems))
             problem.object['cause'] = 'INVALID_MSG_FORMAT'
             raise problem
 
@@ -282,7 +284,8 @@ class M3Server:
             ctx.setMbsDelivery(afResourceId, direction)
         except Context.ValueError as err:
             # a referenced resource is invalid: the resource stays uncreated
-            raise ProblemException(status_code=400, title='Invalid Content Hosting Configuration', detail=str(err), instance=request.url.path, invalid_params=[{'param': err.args[1], 'reason': err.args[0]}])
+            raise ProblemException(status_code=400, title='Invalid Content Hosting Configuration', detail=str(err), instance=request.url.path,
+                                   invalid_params=of_attributes([{'param': err.args[1], 'reason': err.args[0]}]))
         except Context.ConflictError as err:
             raise ProblemException(status_code=409, title='Content Hosting Configuration Conflicts With Another', detail=str(err), instance=request.url.path)
         except Context.ConfigError as err:
@@ -333,7 +336,8 @@ class M3Server:
                 raise NoProblemException(status_code=204, media_type='application/json')
             ctx.setMbsDelivery(afResourceId, direction)
         except Context.ValueError as err:
-            raise ProblemException(status_code=400, title='Invalid Content Hosting Configuration', detail=str(err), instance=request.url.path, invalid_params=[{'param': err.args[1], 'reason': err.args[0]}])
+            raise ProblemException(status_code=400, title='Invalid Content Hosting Configuration', detail=str(err), instance=request.url.path,
+                                   invalid_params=of_attributes([{'param': err.args[1], 'reason': err.args[0]}]))
         except Context.ConflictError as err:
             raise ProblemException(status_code=409, title='Content Hosting Configuration Conflicts With Another', detail=str(err), instance=request.url.path)
         except Context.ConfigError as err:

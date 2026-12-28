@@ -15,7 +15,7 @@ from tests.unit.nginx_rig import CONFIG, HAVE_NGINX, Origin, Proxy, chc_dict
 from tests.unit.test_conflicting_locations import chc_at
 from tests.unit.test_push_ingest import IF2, INGEST, M4D, push_chc
 
-BASE_URL = 'distributionConfigurations.baseURL'
+BASE_URL = 'distributionConfigurations[0].baseURL'
 
 
 class Paths(unittest.TestCase):

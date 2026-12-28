@@ -29,12 +29,12 @@ class Names(unittest.TestCase):
     def test_a_canonical_domain_name_with_an_empty_label_is_refused(self):
         for name in ('a..b', 'a..b.example', '*.a..b'):
             with self.subTest(name=name):
-                self.refused('distributionConfigurations.canonicalDomainName', host=name)
+                self.refused('distributionConfigurations[0].canonicalDomainName', host=name)
 
     def test_a_domain_name_alias_with_an_empty_label_is_refused(self):
         for name in ('a..b', '*.a..b'):
             with self.subTest(name=name):
-                self.refused('distributionConfigurations.domainNameAlias', dist={'domainNameAlias': name})
+                self.refused('distributionConfigurations[0].domainNameAlias', dist={'domainNameAlias': name})
 
     def test_the_host_of_the_ingest_baseurl_with_an_empty_label_is_refused(self):
         self.refused('ingestConfiguration.baseURL', ingest={'baseURL': 'http://a..b:80/media/'})
