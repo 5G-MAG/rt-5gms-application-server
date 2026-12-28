@@ -94,10 +94,28 @@ class TemplateStore:
         return True
 
     def delete(self, template_id):
-        os.remove(self.__body_file(template_id))
-        os.remove(self.__type_file(template_id))
-        self.__destroyed.add(template_id)
-        self.__write(self.__destroyed_file, json.dumps(sorted(self.__destroyed)).encode('utf-8'))
+        '''Remove a template and record that its identifier was destroyed (it cannot be used again, also after a restart)
+
+        The record is written before the template is removed, and the body is what makes the template exist, so that a failure of the record or of the removal
+        leaves the template as it was, and not removed without a record (implementation choice, the specification is silent about a template that cannot be
+        destroyed). The file of the media type that cannot be removed is left: no template exists without its body, and the identifier is not used again.
+        '''
+        destroyed = self.__destroyed | {template_id}
+        self.__write(self.__destroyed_file, json.dumps(sorted(destroyed)).encode('utf-8'))
+        try:
+            os.remove(self.__body_file(template_id))
+        except OSError:
+            # the template stays, so the record is put back as it was (if that fails too the template that exists answers before the record is read)
+            try:
+                self.__write(self.__destroyed_file, json.dumps(sorted(self.__destroyed)).encode('utf-8'))
+            except OSError:
+                pass
+            raise
+        self.__destroyed = destroyed
+        try:
+            os.remove(self.__type_file(template_id))
+        except OSError:
+            pass
 
     @staticmethod
     def __temporary(name):
@@ -112,5 +130,12 @@ class TemplateStore:
     @classmethod
     def __write(cls, name, data):
         tmp = cls.__temporary(name)
-        cls.__write_temporary(tmp, data)
-        os.replace(tmp, name)
+        try:
+            cls.__write_temporary(tmp, data)
+            os.replace(tmp, name)
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise

@@ -579,7 +579,12 @@ class M3Server:
         if store.wasDestroyed(afResourceId):
             raise ProblemException(status_code=410, title='Content Preparation Template Gone', instance=request.url.path)
         ctx.appLog().info("Adding content preparation template %s..."%afResourceId)
-        store.put(afResourceId, payload, media_type)
+        try:
+            store.put(afResourceId, payload, media_type)
+        except OSError as err:
+            # nothing is left of the template (TemplateStore.put writes to files of their own and renames them when both are complete)
+            ctx.appLog().error("The Content Preparation Template %s could not be written: %s", afResourceId, err)
+            raise ProblemException(status_code=500, title='Internal Server Error', detail='The Content Preparation Template cannot be stored', instance=request.url.path)
         raise NoProblemException(status_code=201, media_type='application/json', headers={'Location': str(request.url)})
 
     async def replace_content_preparation_template(self, afResourceId, body, request=None):
@@ -596,13 +601,22 @@ class M3Server:
         payload, media_type = await self.__template_payload(request)
         ctx.appLog().info("Updating content preparation template %s..."%afResourceId)
         previous = store.get(afResourceId)
-        if not store.put(afResourceId, payload, media_type):
+        try:
+            changed = store.put(afResourceId, payload, media_type)
+        except OSError as err:
+            # the template in use stays (TemplateStore.put writes to files of their own and renames them when both are complete)
+            ctx.appLog().error("The Content Preparation Template %s could not be written: %s", afResourceId, err)
+            raise ProblemException(status_code=500, title='Internal Server Error', detail='The Content Preparation Template cannot be stored', instance=request.url.path)
+        if not changed:
             raise NoProblemException(status_code=204, media_type='application/json')
         # a distribution that refers to the template is served with the new processing from the reload of the web proxy
         if ctx.isContentPreparationTemplateInUse(afResourceId) and not await self.__reload(ctx, 'Content Preparation Template %s' % afResourceId):
             # the replacement is not kept (implementation choice, the specification is silent: as for the Content Hosting Configuration, the state is the one
             # immediately before the operation), or every later reload would use the template that the web proxy could not use
-            store.put(afResourceId, *previous)
+            try:
+                store.put(afResourceId, *previous)
+            except OSError as err:
+                ctx.appLog().error("The Content Preparation Template %s could not be put back: %s", afResourceId, err)
             await self.__reload(ctx, 'Content Preparation Template %s' % afResourceId)
             raise ProblemException(status_code=500, title='Internal Server Error', detail='The web proxy cannot apply the Content Preparation Template', instance=request.url.path)
         raise NoProblemException(status_code=200, media_type='application/json')
@@ -621,7 +635,12 @@ class M3Server:
         if ctx.isContentPreparationTemplateInUse(afResourceId):
             raise ProblemException(status_code=409, title='Content Preparation Template still in use', detail='A Content Hosting Configuration refers to this template', instance=request.url.path)
         ctx.appLog().info("Deleting content preparation template %s..."%afResourceId)
-        store.delete(afResourceId)
+        try:
+            store.delete(afResourceId)
+        except OSError as err:
+            # the template is still there and is not recorded as destroyed (TemplateStore.delete)
+            ctx.appLog().error("The Content Preparation Template %s could not be removed: %s", afResourceId, err)
+            raise ProblemException(status_code=500, title='Internal Server Error', detail='The Content Preparation Template cannot be removed', instance=request.url.path)
         raise NoProblemException(status_code=204, media_type='application/json')
 
     #### Content Publishing Configurations (TS 26.512 clause 4.5.5, uplink) ####
