@@ -54,7 +54,9 @@ class ApplicationServer(object):
         env['PYTHONPATH'] = src + os.pathsep + env.get('PYTHONPATH', '')
         self.log = open(os.path.join(self.dir, 'as.log'), 'wb')
         self.process = subprocess.Popen([sys.executable, '-m', 'rt_5gms_as.app', '-c', config], stdout=self.log, stderr=subprocess.STDOUT, env=env)
-        self.m3 = httpx.Client(base_url='http://127.0.0.1:%d%s' % (self.m3_port, M3), timeout=20)
+        # the M3 server closes a connection that was idle for its keep-alive time (5 s by default); a client that uses such a connection at the same instant gets
+        # 'Server disconnected without sending a response', so the client lets an idle connection go much sooner
+        self.m3 = httpx.Client(base_url='http://127.0.0.1:%d%s' % (self.m3_port, M3), timeout=20, limits=httpx.Limits(keepalive_expiry=1.0))
         deadline = time.time() + 30
         while time.time() < deadline:
             if self.process.poll() is not None:
