@@ -121,3 +121,12 @@ def top_level_alternatives(pattern: str) -> List[str]:
         pos += 1
     alternatives.append(pattern[start:])
     return alternatives
+
+
+def ends_in_unpaired_backslash(pattern: str) -> bool:
+    '''Whether the last backslash of a regular expression is one that escapes the character after it, and nothing follows it: a run of backslashes at the end of an odd length
+
+    An even run is a series of escaped backslashes, each the character \\ and the pattern is complete. An odd run ends in one that would escape the quotation mark that
+    closes the pattern in the web proxy configuration, and is not a regular expression.
+    '''
+    return (len(pattern) - len(pattern.rstrip('\\'))) % 2 == 1

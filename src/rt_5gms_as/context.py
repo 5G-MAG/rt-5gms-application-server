@@ -40,7 +40,7 @@ from typing import Optional
 
 from .templates import TemplateStore
 from . import contentprocessing
-from .utils import encode_resource_id, decode_resource_id, top_level_alternatives
+from .utils import encode_resource_id, decode_resource_id, ends_in_unpaired_backslash, top_level_alternatives
 
 from .openapi_5g.models.application_server_content_hosting_configuration import ApplicationServerContentHostingConfiguration as ContentHostingConfiguration
 from .openapi_5g.models.application_server_content_publishing_configuration import ApplicationServerContentPublishingConfiguration as ContentPublishingConfiguration
@@ -800,7 +800,7 @@ class Context(object):
     @staticmethod
     def __regexSafe(pattern: str) -> bool:
         '''A regular expression that compiles and that can be written between quotation marks into the web proxy configuration'''
-        if '"' in pattern or '\n' in pattern or '\r' in pattern or pattern.endswith('\\'):
+        if '"' in pattern or '\n' in pattern or '\r' in pattern or ends_in_unpaired_backslash(pattern):
             return False
         try:
             re.compile(pattern)
@@ -823,7 +823,7 @@ class Context(object):
         for ridx, rule in enumerate(distrib.path_rewrite_rules or []):
             where = f'distributionConfigurations.pathRewriteRules[{ridx}]'
             pattern = rule.request_path_pattern
-            if pattern == '' or '"' in pattern or '\n' in pattern or '\r' in pattern or pattern.endswith('\\'):
+            if pattern == '' or '"' in pattern or '\n' in pattern or '\r' in pattern or ends_in_unpaired_backslash(pattern):
                 raise Context.ValueError('The requestPathPattern has to be a regular expression that is not empty, without a quotation mark or line end', where + '.requestPathPattern')
             try:
                 groups = regex.compile(pattern).groups

@@ -45,7 +45,7 @@ from typing import Dict, Optional, Tuple, List, Any, Set
 from urllib.parse import urlparse, unquote
 
 from ..proxy_factory import WebProxyInterface, WebProxyRegexTimeout, ReloadInProgress, add_web_proxy
-from ..utils import find_executable_on_path, traverse_directory_tree, encode_resource_id, decode_resource_id, top_level_alternatives
+from ..utils import find_executable_on_path, traverse_directory_tree, encode_resource_id, decode_resource_id, ends_in_unpaired_backslash, top_level_alternatives
 from ..context import Context, INGEST_PULL_PROTOCOLS, INGEST_LOW_LATENCY_PULL_PROTOCOL, INGEST_PUSH_INTERFACE_1, INGEST_PUSH_INTERFACE_2, CONTRIBUTION_PROTOCOL, EGEST_LOW_LATENCY_PULL_PROTOCOL
 from .. import m3d, mbs_delivery
 
@@ -126,7 +126,7 @@ class OpenRestyLocationConfig(object):
     @staticmethod
     def safe_pattern(pattern: str) -> bool:
         '''A regular expression that can be written in a configuration file and that compiles'''
-        if '"' in pattern or '\n' in pattern or '\r' in pattern or pattern.endswith('\\'):
+        if '"' in pattern or '\n' in pattern or '\r' in pattern or ends_in_unpaired_backslash(pattern):
             return False
         try:
             regex.compile(pattern)
