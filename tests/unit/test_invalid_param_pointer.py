@@ -141,5 +141,25 @@ class FormsOfTheParam(unittest.TestCase):
         self.assertEqual(framework_errors(url='/resources/1', content=b'{"items":', headers={'x-token': '1', 'content-type': 'application/json'}, params={'size': '1'}), {})
 
 
+class PathVariable(RealAS):
+    LONG = 'x' * 300
+
+    def refused_at(self, method, path, **kwargs):
+        document = problem_of(self, self.server.m3.request(method, path, **kwargs), 400)
+        self.assertEqual([entry['param'] for entry in document['invalidParams']], ['{afResourceId}'], document)
+
+    def test_an_identifier_in_the_path_that_cannot_be_kept_is_named_by_the_variable_of_the_path_with_its_braces(self):
+        body = chc_dict(self.origin.port)
+        self.refused_at('POST', HOSTING + self.LONG, json=body)
+        self.refused_at('PUT', HOSTING + self.LONG, json=body)
+        self.refused_at('DELETE', HOSTING + self.LONG)
+        self.refused_at('GET', HOSTING + self.LONG + '/active')
+        self.refused_at('POST', HOSTING + self.LONG + '/active', json=True)
+        self.refused_at('POST', HOSTING + self.LONG + '/purge', data={'pattern': 'a'})
+        self.refused_at('POST', '/certificates/' + self.LONG, content=b'x', headers={'content-type': 'application/x-pem-file'})
+        self.refused_at('POST', '/content-preparation-templates/' + self.LONG, content=b'x', headers={'content-type': 'text/plain'})
+        self.refused_at('DELETE', '/content-preparation-templates/' + self.LONG)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -210,7 +210,8 @@ class M3Server:
     def __check_id(self, request, af_resource_id):
         # the identifier is used in a file name (certificates, templates): the encoded form has to fit in one
         if not self.__valid_id(af_resource_id):
-            raise ProblemException(status_code=400, title='Bad Request', detail='The resource identifier is not valid', instance=request.url.path, invalid_params=[{'param': 'afResourceId', 'reason': 'The percent-encoded identifier is longer than %d characters' % MAX_ENCODED_RESOURCE_ID}])
+            raise ProblemException(status_code=400, title='Bad Request', detail='The resource identifier is not valid', instance=request.url.path,
+                                   invalid_params=[{'param': '{afResourceId}', 'reason': 'The percent-encoded identifier is longer than %d characters' % MAX_ENCODED_RESOURCE_ID}])
 
     @staticmethod
     def __gone_or_missing(request, destroyed, what):
