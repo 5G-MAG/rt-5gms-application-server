@@ -70,6 +70,13 @@ class Values(unittest.TestCase):
                 self.ctx.deleteContentHostingConfiguration('c1')
                 self.ctx.forgetDestroyedContentHostingConfiguration('c1')
 
+    def test_the_ninth_group_of_a_pattern_with_an_alternative_that_does_not_start_with_a_caret_cannot_be_referred_to(self):
+        # the rule of such a pattern has the group of the AS in front (every alternative is applied), the rule of a pattern whose alternatives all start with ^ has not
+        nine = '(x)' * 9
+        self.refused('^/a/' + nine + '/|/b/', '/c/$9/')
+        self.refused('^/a/|/b/' + nine + '/', '/c/$9/')
+        self.ctx.addContentHostingConfiguration('c1', with_rule('^/a/' + nine + '/|^/b/', '/c/$9/'))
+
     def test_a_rule_of_plain_values_and_a_reference_to_a_group_are_accepted(self):
         for pattern, mapped in (('^/a/', '/b/'), ('^/a/(.*)/', '/b/$1/'), ('seg/', '1/'), ('.*/a/$', '/first/')):
             with self.subTest(pattern=pattern, mapped=mapped):

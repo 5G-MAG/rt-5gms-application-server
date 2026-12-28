@@ -45,7 +45,7 @@ from typing import Dict, Optional, Tuple, List, Any, Set
 from urllib.parse import urlparse, unquote
 
 from ..proxy_factory import WebProxyInterface, WebProxyRegexTimeout, ReloadInProgress, add_web_proxy
-from ..utils import find_executable_on_path, traverse_directory_tree, encode_resource_id, decode_resource_id
+from ..utils import find_executable_on_path, traverse_directory_tree, encode_resource_id, decode_resource_id, top_level_alternatives
 from ..context import Context, INGEST_PULL_PROTOCOLS, INGEST_LOW_LATENCY_PULL_PROTOCOL, INGEST_PUSH_INTERFACE_1, INGEST_PUSH_INTERFACE_2, CONTRIBUTION_PROTOCOL, EGEST_LOW_LATENCY_PULL_PROTOCOL
 from .. import m3d, mbs_delivery
 
@@ -521,6 +521,9 @@ class OpenRestyLocationConfig(object):
 
         # the pattern is compiled above only to see that it is a regular expression: the groups that the AS adds to the rule are named (the head, and the two
         # below), as nginx reads one digit after a dollar sign ($10 is $1 and a zero) and a pattern of seven or more groups would put them above $9
+        alternatives = top_level_alternatives(rule_regex)
+        if len(alternatives) > 1:
+            return self.__transform_alternatives(alternatives, groups, replace)
         if rule_regex[0] == '^':
             # the pattern is relative to the service location (the baseURL of the distribution), which the request URI carries in front
             location = self.path_prefix[:-1]
@@ -554,6 +557,37 @@ class OpenRestyLocationConfig(object):
         replace = replace + '${m4d_path_leaf}'
 
         return (rule_regex, replace)
+
+    def __transform_alternatives(self, alternatives, groups, replace):
+        '''The rule for a pattern whose alternatives are separated by a vertical bar outside any group: each alternative is applied as it was written
+
+        The head of the path in front of the pattern and the rest of the path behind it cannot be put around the pattern as it is, as the bar would split the rule
+        itself. The alternatives go into one group without a capture, in the order in which they were written, so that the first alternative that matches at the
+        place where the pattern first matches is the one that is applied. An alternative that starts with ^ starts at the service location, as a pattern that
+        starts with ^ does: when all of them do, the rule is the one of a pattern that starts with ^ (no group in front, the numbers of the groups as written),
+        otherwise the head of the path is a group in front, every number goes up by one as it does for a pattern without ^, and the alternative with ^ asks that
+        the head be the service location. An alternative that ends in the end anchor asks for no other directory behind it, which a path that goes on does not meet.
+        '''
+        location = self.path_prefix[:-1]
+        all_anchored = all(alternative.startswith('^') for alternative in alternatives)
+        branches = []
+        for alternative in alternatives:
+            anchored = alternative.startswith('^')
+            if anchored:
+                alternative = alternative[1:]
+            if not all_anchored:
+                alternative = self.__shift_back_references(alternative, groups)
+            if self.__ends_with_anchor(alternative):
+                # the dollar sign ends the path up to the final slash: nothing of the directory part may follow it, which the group that takes the rest of it cannot take
+                alternative = alternative[:-1] + '(?![^?#]*/)'
+            if anchored and not all_anchored:
+                alternative = '(?<=^' + regex.escape(location) + ')' + alternative
+            branches.append(alternative)
+        body = '(?:' + '|'.join(branches) + ')(?<m4d_path_dir>(?:[^?#]*/)?)(?<=/)(?<m4d_path_leaf>[^/]*(?:#[^?/]*)?(?:\\?.*)?)$'
+        if all_anchored:
+            return ('^' + regex.escape(location) + body, location + replace + '${m4d_path_dir}${m4d_path_leaf}')
+        replace = '${m4d_path_head}' + regex.sub(r'\$([1-9])', lambda match: '$' + str(int(match.group(1)) + 1), replace)
+        return ('^(?<m4d_path_head>' + regex.escape(location) + '.*?)' + body, replace + '${m4d_path_dir}${m4d_path_leaf}')
 
 class OpenRestyPushLocationConfig(OpenRestyLocationConfig):
     '''

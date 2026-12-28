@@ -28,7 +28,7 @@ import os.path
 import subprocess
 import urllib.parse
 
-from typing import Any, Callable, Awaitable
+from typing import Any, Callable, Awaitable, List
 
 __all__ = ['find_executable_on_path', 'traverse_directory_tree', 'async_create_task', 'encode_resource_id', 'decode_resource_id', 'MAX_ENCODED_RESOURCE_ID']
 
@@ -79,3 +79,45 @@ def encode_resource_id(resource_id):
 def decode_resource_id(name):
     '''The resource identifier of an encoded one'''
     return urllib.parse.unquote(name)
+
+
+def top_level_alternatives(pattern: str) -> List[str]:
+    '''The alternatives of a regular expression: the parts that are separated by a vertical bar that is neither in a group, nor in a character class, nor escaped
+
+    A pattern without such a bar is its own only alternative. The pattern is one that the regular expression module of the AS compiles: a bracket that follows a
+    bracket and a colon (a POSIX class) or a comment group is skipped, as is a closing bracket that comes first in a class.
+    '''
+    alternatives = []
+    depth = 0
+    in_class = False
+    class_start = 0
+    start = 0
+    pos = 0
+    while pos < len(pattern):
+        char = pattern[pos]
+        if char == '\\':
+            pos += 2
+            continue
+        if in_class:
+            if char == '[' and pattern.startswith('[:', pos) and pattern.find(':]', pos + 2) != -1:
+                pos = pattern.find(':]', pos + 2) + 2
+                continue
+            if char == ']' and pos > class_start:
+                in_class = False
+        elif char == '[':
+            in_class = True
+            class_start = pos + (2 if pattern.startswith('^', pos + 1) else 1)
+        elif char == '(':
+            if pattern.startswith('(?#', pos):
+                end = pattern.find(')', pos)
+                pos = len(pattern) if end == -1 else end + 1
+                continue
+            depth += 1
+        elif char == ')':
+            depth -= 1
+        elif char == '|' and depth == 0:
+            alternatives.append(pattern[start:pos])
+            start = pos + 1
+        pos += 1
+    alternatives.append(pattern[start:])
+    return alternatives

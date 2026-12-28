@@ -40,7 +40,7 @@ from typing import Optional
 
 from .templates import TemplateStore
 from . import contentprocessing
-from .utils import encode_resource_id, decode_resource_id
+from .utils import encode_resource_id, decode_resource_id, top_level_alternatives
 
 from .openapi_5g.models.application_server_content_hosting_configuration import ApplicationServerContentHostingConfiguration as ContentHostingConfiguration
 from .openapi_5g.models.application_server_content_publishing_configuration import ApplicationServerContentPublishingConfiguration as ContentPublishingConfiguration
@@ -845,7 +845,7 @@ class Context(object):
             for reference in (int(number) for number in re.findall(r'\$([1-9])', rule.mapped_path)):
                 if reference > groups:
                     raise Context.ValueError('The mappedPath refers to the group $%d, which the requestPathPattern does not have' % reference, where + '.mappedPath')
-                if reference == 9 and pattern[0] != '^':
+                if reference == 9 and not all(alternative.startswith('^') for alternative in top_level_alternatives(pattern)):
                     raise Context.ValueError('The mappedPath cannot refer to the group $9 of a requestPathPattern that does not start with ^', where + '.mappedPath')
 
     # the characters of the path of a push ingest baseURL once decoded (it is written between quotation marks into the web proxy configuration)
