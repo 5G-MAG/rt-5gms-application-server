@@ -64,6 +64,15 @@ def lua_json(value: Any) -> str:
     '''
     return '[==[' + json.dumps(value).replace(']==]', ']==\\u005d') + ']==]'
 
+def nginx_quoted(text: str) -> str:
+    '''The regular expression for a string in quotation marks of the configuration of nginx, which reads two backslashes as one
+
+    The pair that stands for the character \\ in a regular expression is written twice, so that the pattern reaches the web proxy as it is and not as the
+    escape of the character that follows it. A backslash with another character after it (\\. \\$ \\d) is read by nginx as it is written, and is left alone.
+    '''
+    return regex.sub(r'\\(.)', lambda found: '\\\\\\\\' if found.group(1) == '\\' else found.group(0), text, flags=regex.DOTALL)
+
+
 class OpenRestyLocationConfig(object):
     '''
     Class to hold and compare location configurations
@@ -317,7 +326,7 @@ class OpenRestyLocationConfig(object):
             # sent with every request to the origin, unless a redirect of the origin leads elsewhere (the Lua block below)
             ret += f'{prefix}  set $downstream_base_query "{self.downstream_query}";\n{prefix}  set $downstream_query "";\n'
         for (regex, replace) in self.rewrite_rules:
-            ret += f'{prefix}  rewrite "{regex}" "{replace}" break;\n'
+            ret += f'{prefix}  rewrite "{nginx_quoted(regex)}" "{replace}" break;\n'
         # implementation choice, text silent, see AS audit O-1 (no CR): the whole query (the token and expiry of a URL signature too, clause 7.6.4.5) goes to
         # the origin as the rest of the URL (clause 8.2); the signature parameters are left out of the cache key only (key_drop below)
         ret += f'{prefix}  proxy_cache_key "$m4d_key_prefix:u=$m4d_path";\n'
@@ -444,7 +453,7 @@ class OpenRestyLocationConfig(object):
             pattern = rule['pattern']
             if pattern.startswith('^'):
                 pattern = '^' + regex.escape(self.path_prefix[:-1]) + pattern[1:]
-            ret += f'{prefix}  location ~ "{pattern}" {{\n'
+            ret += f'{prefix}  location ~ "{nginx_quoted(pattern)}" {{\n'
             ret += self.__location_body(prefix + '  ', rule)
             ret += f'{prefix}  }}\n'
         ret += f'{prefix}}}\n'
