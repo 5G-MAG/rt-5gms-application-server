@@ -51,7 +51,7 @@ import os.path
 import regex
 import time
 
-from typing import Any, List, Tuple, Callable
+from typing import Any, List, Optional, Tuple, Callable
 
 from .utils import async_create_task
 
@@ -246,6 +246,15 @@ class WebProxyInterface(object):
         '''Return the process identifier of the daemon or None if it is not running'''
         if self.__daemon['proc'] is not None:
             return self.__daemon['proc'].pid
+        return None
+
+    def refusedRewriteRule(self, request_path_pattern: str, mapped_path: str) -> Optional[str]:
+        '''Why the web proxy cannot load a path rewrite rule, or None when it can or when this class cannot tell
+
+        A requestPathPattern is read by the regular expression library that the web proxy was built with, which accepts other expressions than the library of the
+        AS does. The pattern and the mapped path have passed the checks of the Context. A class that can try the rule on its web proxy without touching the
+        running configuration returns the reason that the web proxy gives.
+        '''
         return None
 
     async def reloadAndWait(self, timeout: float = 5.0):

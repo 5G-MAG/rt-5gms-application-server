@@ -34,10 +34,10 @@ class PatternEnd(RealAS):
 
     def test_a_rule_that_the_web_proxy_cannot_compile_is_not_kept_and_the_other_configurations_are_served(self):
         # the pattern is a regular expression that Python reads and the web proxy does not (a lookbehind of no fixed length): the Content Hosting
-        # Configuration is not created, and the web proxy keeps the configuration that it had
+        # Configuration is refused with 400 (test_rewrite_rule_pcre.py), is not created, and the web proxy keeps the configuration that it had
         other = self.provision()
-        bad = self.provision(expect=500, dist={'pathRewriteRules': [rule('(?<=a+)b/', '/x/')]})
-        problem_of(self, bad.response, 500)
+        bad = self.provision(expect=400, dist={'pathRewriteRules': [rule('(?<=a+)b/', '/x/')]})
+        problem_of(self, bad.response, 400)
         self.assertEqual(self.server.m3.get('/content-hosting-configurations/' + bad.id + '/active').status_code, 404)
         self.assertEqual(self.m4d(other, 'seg.m4s')[0], 200)
         self.assertEqual(self.m4d(self.provision(), 'seg.m4s')[0], 200)

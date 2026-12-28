@@ -831,6 +831,13 @@ class Context(object):
                 raise Context.ValueError('The requestPathPattern has to be a regular expression', where + '.requestPathPattern')
             if self.__UNSAFE_REPLACEMENT.search(rule.mapped_path):
                 raise Context.ValueError('The mappedPath has no quotation mark or line end, and a dollar sign only as a reference to a group of the pattern ($1 to $9)', where + '.mappedPath')
+            # implementation choice (the specification is silent: TS 26.510 table 8.8.3.1-1 names the regular expression, and says nothing about one that the
+            # AS cannot apply): the web proxy reads the expression with the library that it was built with, and a pattern that it cannot compile is refused
+            # here, with the same status as any other value that cannot be applied, and not found out when the web proxy keeps its old configuration
+            proxy = self.webProxy()
+            refusal = proxy.refusedRewriteRule(pattern, rule.mapped_path) if proxy is not None and hasattr(proxy, 'refusedRewriteRule') else None
+            if refusal is not None:
+                raise Context.ValueError('The requestPathPattern is a regular expression that the web proxy cannot compile: %s' % refusal, where + '.requestPathPattern')
             # $1 is the first group of the pattern as it is written (the groups that the AS adds to the rule come after the ones of the pattern, or in front of
             # them for a pattern that does not start with ^, see OpenRestyLocationConfig.addRewriteRule): a number above the groups of the pattern would name one of
             # the groups of the AS, and the group in front moves the ninth group of a pattern that does not start with ^ out of what the web proxy can name

@@ -38,6 +38,7 @@ import regex
 import shutil
 import signal
 import subprocess
+import tempfile
 import traceback
 
 from typing import Dict, Optional, Tuple, List, Any, Set
@@ -937,6 +938,36 @@ class OpenRestyWebProxy(WebProxyInterface):
         Return nginx name
         '''
         return "openresty"
+
+    def refusedRewriteRule(self, request_path_pattern: str, mapped_path: str) -> Optional[str]:
+        '''Why nginx cannot load a path rewrite rule, or None when it can
+
+        The rule is written as it goes into the configuration (OpenRestyLocationConfig) into a configuration file of its own that has nothing else, which the
+        nginx of the AS tests (nginx -t); the running configuration is not touched. nginx reads a regular expression with the library that it was built with
+        (PCRE or PCRE2), which does not accept all that the regular expression module of the AS accepts. Only a refusal of the regular expression counts: a test
+        that fails for another reason, or one that cannot be run, tells nothing about the rule.
+        '''
+        if self.__class__.__nginx is None and not self.isPresent():
+            return None
+        probe = OpenRestyLocationConfig(self._context, '/m4d/probe/', '', 'probe')
+        if not probe.addRewriteRule(request_path_pattern, mapped_path):
+            return None
+        (rule_regex, replace) = probe.rewrite_rules[0]
+        with tempfile.TemporaryDirectory(prefix='as-rule-') as directory:
+            config = os.path.join(directory, 'nginx.conf')
+            with open(config, 'w') as fh:
+                fh.write(f'pid {directory}/nginx.pid;\nevents {{}}\nhttp {{\n  server {{\n    listen 127.0.0.1:1;\n    location / {{\n'
+                         f'      rewrite "{nginx_quoted(rule_regex)}" "{replace}" break;\n    }}\n  }}\n}}\n')
+            try:
+                tested = subprocess.run([self.__class__.__nginx, '-t', '-p', directory, '-c', config, '-e', os.path.join(directory, 'error.log')],
+                                        capture_output=True, text=True, timeout=10)
+            except (OSError, subprocess.SubprocessError) as err:
+                self.log.warning('The rewrite rule could not be tested with nginx: %s', err)
+                return None
+        if tested.returncode == 0:
+            return None
+        found = regex.search(r'pcre2?_compile\(\) failed: (.*?) in "', tested.stderr)
+        return found.group(1) if found else None
 
     async def writeConfiguration(self):
         '''
