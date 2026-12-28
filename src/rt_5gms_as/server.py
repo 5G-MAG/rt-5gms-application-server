@@ -101,7 +101,7 @@ class M3Server:
             # the structure is that of a certificate and a key; the web proxy has to be able to use them (it refuses its configuration otherwise)
             problem = certificate_bundle_problem(body)
         if problem is not None:
-            raise ProblemException(status_code=400, title='Bad Request', detail=problem, instance=request.url.path, invalid_params=[{'param': 'body', 'reason': problem}])
+            raise ProblemException(status_code=400, title='Bad Request', detail=problem, instance=request.url.path)
 
     @staticmethod
     async def __reload_outcome(ctx, what):
@@ -451,7 +451,7 @@ class M3Server:
         body = getattr(request.state, 'raw_body', None)
         problem = purge_form_problem(body) if body is not None else None
         if problem is not None:
-            raise ProblemException(status_code=400, title='Bad Request', detail=problem, instance=request.url.path, invalid_params=[{'param': 'body', 'reason': problem}])
+            raise ProblemException(status_code=400, title='Bad Request', detail=problem, instance=request.url.path)
         if pattern is None or len(pattern) == 0:
             raise ProblemException(status_code=400, title='Bad Request', detail='The request body has to carry the key pattern with a regular expression', instance=request.url.path, invalid_params=[{'param': 'pattern', 'reason': 'missing'}])
         try:
@@ -565,13 +565,13 @@ class M3Server:
         media_type = request.headers.get('content-type', '').strip() or 'application/octet-stream'
         body = await request.body()
         if len(body) == 0:
-            raise ProblemException(status_code=400, title='Bad Request', detail='The request body is missing', instance=request.url.path, invalid_params=[{'param': 'body', 'reason': 'empty'}])
+            raise ProblemException(status_code=400, title='Bad Request', detail='The request body is missing', instance=request.url.path)
         if contentprocessing.is_processing_type(media_type):
             # implementation choice (the specification is silent): a template of the format that this AS processes content with has to be one
             try:
                 contentprocessing.parse(body)
             except contentprocessing.TemplateError as err:
-                raise ProblemException(status_code=400, title='Bad Request', detail=str(err), instance=request.url.path, invalid_params=[{'param': 'body', 'reason': str(err)}])
+                raise ProblemException(status_code=400, title='Bad Request', detail=str(err), instance=request.url.path)
         return body, media_type
 
     async def enumerate_content_preparation_templates(self, request=None):

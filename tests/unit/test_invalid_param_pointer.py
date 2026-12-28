@@ -161,5 +161,37 @@ class PathVariable(RealAS):
         self.refused_at('DELETE', '/content-preparation-templates/' + self.LONG)
 
 
+class WholeBody(RealAS):
+    PROCESSING = 'application/vnd.5gmag.content-processing+json'
+
+    def refused_without_entry(self, method, path, **kwargs):
+        document = problem_of(self, self.server.m3.request(method, path, **kwargs), 400)
+        self.assertNotIn('invalidParams', document)
+        self.assertTrue(document['detail'])
+
+    def test_an_error_about_the_whole_body_that_a_handler_finds_has_no_invalid_parameter(self):
+        # a bundle that is no PEM, a form that is no single key-value pair, a template that is empty or that this AS cannot read
+        self.refused_without_entry('POST', '/certificates/whole', content=b'not a pem bundle', headers={'content-type': 'application/x-pem-file'})
+        self.refused_without_entry('POST', '/content-preparation-templates/whole', content=b'', headers={'content-type': 'text/plain'})
+        self.refused_without_entry('POST', '/content-preparation-templates/whole', content=b'{"x": 1}', headers={'content-type': self.PROCESSING})
+        self.assertEqual(self.server.m3.post('/content-preparation-templates/kept', content=b'ok', headers={'content-type': 'text/plain'}).status_code, 201)
+        self.addCleanup(lambda: self.server.m3.delete('/content-preparation-templates/kept'))
+        self.refused_without_entry('PUT', '/content-preparation-templates/kept', content=b'not json', headers={'content-type': self.PROCESSING})
+        self.refused_without_entry('PUT', '/content-preparation-templates/kept', content=b'', headers={'content-type': 'text/plain'})
+        self.assertEqual(self.server.m3.post(HOSTING + 'whole', json=chc_dict(self.origin.port, host='whole.example.net', prefix='/m4d/whole/')).status_code, 201)
+        self.addCleanup(lambda: self.server.m3.delete(HOSTING + 'whole'))
+        for content in (b'a=b&c=d', b'pattern', b'pattern=%zz', b'other=x'):
+            with self.subTest(content=content):
+                self.refused_without_entry('POST', HOSTING + 'whole/purge', content=content, headers={'content-type': 'application/x-www-form-urlencoded'})
+
+    def test_the_key_of_the_form_of_the_purge_request_is_named_by_the_key_because_the_table_has_no_form_for_it(self):
+        self.assertEqual(self.server.m3.post(HOSTING + 'purged', json=chc_dict(self.origin.port, host='purged.example.net', prefix='/m4d/purged/')).status_code, 201)
+        self.addCleanup(lambda: self.server.m3.delete(HOSTING + 'purged'))
+        for content in ('pattern=', 'pattern=%28'):
+            with self.subTest(content=content):
+                document = problem_of(self, self.server.m3.post(HOSTING + 'purged/purge', content=content, headers={'content-type': 'application/x-www-form-urlencoded'}), 400)
+                self.assertEqual([entry['param'] for entry in document['invalidParams']], ['pattern'])
+
+
 if __name__ == '__main__':
     unittest.main()

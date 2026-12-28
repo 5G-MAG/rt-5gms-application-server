@@ -83,8 +83,8 @@ class Bundle(unittest.TestCase):
         cert, _ = certificate_and_key()
         _, other_key = certificate_and_key('secp384r1')
         problem = self.refused(cert + other_key)
-        self.assertEqual(problem.invalid_params[0]['param'], 'body')
-        self.assertIn('private key', problem.invalid_params[0]['reason'])
+        self.assertIsNone(problem.invalid_params)
+        self.assertIn('private key', problem.detail)
 
     def test_a_key_of_the_second_certificate_only_is_refused_because_the_first_is_the_one_that_is_presented(self):
         cert, _ = certificate_and_key()
@@ -110,7 +110,7 @@ class Bundle(unittest.TestCase):
         cert, key = certificate_and_key(passphrase='secret')
         self.assertIn('ENCRYPTED PRIVATE KEY', key)
         problem = self.refused(cert + key)
-        self.assertIn('encrypted', problem.invalid_params[0]['reason'])
+        self.assertIn('encrypted', problem.detail)
 
     def test_a_bundle_without_the_key_or_without_the_certificate_is_still_refused_with_400(self):
         cert, key = certificate_and_key()
