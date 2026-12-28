@@ -109,7 +109,13 @@ class CapifConfig(object):
             raise CapifConfigError('The option token_signing_key [%s] cannot be used: %s' % (path, err))
         config = cls(key)
         config.core_url = get('core_url').rstrip('/')
-        if not config.core_url.startswith(('http://', 'https://')) or not httpx.URL(config.core_url).host:
+        try:
+            usable = config.core_url.startswith(('http://', 'https://')) and bool(httpx.URL(config.core_url).host)
+        except httpx.InvalidURL as err:
+            # an address that httpx cannot parse is a mistake of the configuration, as one that is not an http or https URL is (the value is left out of the message: a
+            # URL can carry a password)
+            raise CapifConfigError('The option core_url is not a URL that can be used as the apiRoot of the CAPIF core function: %s' % err)
+        if not usable:
             raise CapifConfigError('CAPIF at M3 needs the option core_url (the apiRoot of the CAPIF core function, an http or https URL)')
         config.registration_security = get('registration_security')
         if not config.registration_security:
