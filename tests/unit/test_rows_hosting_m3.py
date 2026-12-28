@@ -54,9 +54,10 @@ class HostingApi(RealAS):
         self.assertEqual(self.m4d(svc, 'seg.m4s')[0], 404)
         self.assertNotIn('lifecycle', self.server.m3.get(HOSTING).json())
 
-    def test_5b3f8985ae59_d02b88716e34_the_collection_of_the_as_lists_the_resource_identifiers_in_one_flat_array(self):
+    def test_5b3f8985ae59_d02b88716e34_7c716da1e6fb_the_collection_of_the_as_lists_the_resource_identifiers_in_one_flat_array(self):
         # clause 9.4.1: "All Content Hosting Configuration resources are held by the 5GMS AS in a flat collection."; clause 4.5.4.2: "The request URL shall be that
-        # of the Content Hosting Configuration collection on the 5GMSd AS instance."
+        # of the Content Hosting Configuration collection on the 5GMSd AS instance."; "The resource body shall be a JSON array of Content Hosting Configuration resource
+        # identifiers."
         self.provision(rid='flat-one')
         self.provision(rid='flat two ü')
         response = self.server.m3.get(HOSTING)
@@ -84,6 +85,22 @@ class HostingApi(RealAS):
         self.assertEqual(server.m3.get(HOSTING).json(), ['gone'])
         self.assertEqual(server.m3.delete(HOSTING + '/gone').status_code, 204)
         self.assertEqual(server.m3.get(HOSTING).json(), [])
+
+    def test_62a1696807cd_a_destroyed_resource_cannot_be_created_again_with_the_same_identifier(self):
+        # clause 4.5.4.6: "If the operation is successful, the 5GMSd AS shall return an HTTP 204 (No Content) response with an empty response body. Any subsequent attempt to
+        # recreate a Content Hosting Configuration resource with the same resource identifier shall fail as specified in clause 4.5.4.3." There the creation fails with 410
+        # when a resource previously existed at the request URL and was destroyed, with a ProblemDetails document
+        svc = self.provision(rid='recreated')
+        response = self.server.m3.delete(HOSTING + '/recreated')
+        self.assertEqual((response.status_code, response.content), (204, b''))
+        for attempt in range(2):
+            with self.subTest(attempt=attempt):
+                again = self.server.m3.post(HOSTING + '/recreated', json=svc.body)
+                problem_of(self, again, 410)
+                self.assertNotIn('recreated', self.server.m3.get(HOSTING).json())
+        # the failure is the one of the identifier: another identifier takes the same body
+        self.assertEqual(self.server.m3.post(HOSTING + '/recreated-as-another', json=svc.body).status_code, 201)
+        self.addCleanup(lambda: self.server.m3.delete(HOSTING + '/recreated-as-another'))
 
     def test_07473c7a7188_3b7af2f8b581_the_target_resource_is_the_one_in_the_request_url_for_the_purge_and_for_the_state(self):
         # clause 4.5.4.9: "A Content Hosting Configuration resource shall be indicated in the request URL."; clause 4.5.4.7: "The target resource shall be identified

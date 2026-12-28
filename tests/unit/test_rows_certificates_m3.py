@@ -154,9 +154,10 @@ class CertificatesAtM3(RealAS):
         self.assertEqual(TlsAtM4d(self.https_port, 'a.tls.example.net').get('/m4d/presented-a/seg.m4s'), (200, b'segment'))
         self.assertEqual(TlsAtM4d(self.https_port, 'b.tls.example.net').get('/m4d/presented-b/other.bin'), (200, b'other'))
 
-    def test_c630c7f94bda_5c38b2aa436f_the_resources_are_in_a_flat_collection_that_is_enumerated_at_the_collection_url(self):
+    def test_c630c7f94bda_5c38b2aa436f_c8cd76ac6abf_e1c204147a9c_the_resources_are_in_a_flat_collection_that_is_enumerated_at_the_collection_url(self):
         # TS 26.512 clause 9.2.1: all Server Certificate resources are held by the 5GMS AS instance in a flat collection; clause 4.5.2.2: the request URL shall be that of the
-        # Server Certificates collection. The answer is a JSON array of the identifiers, and a resource has no collection below it
+        # Server Certificates collection; if the operation is successful, the 5GMS AS shall return an HTTP 200 (OK) response and the resource body shall be a JSON array of
+        # Server Certificate resource identifiers. A resource has no collection below it
         self.create('flat-one')
         self.create('flat two ü')
         response = self.server.m3.get(CERTS)
@@ -182,7 +183,7 @@ class CertificatesAtM3(RealAS):
         self.assertEqual(server.m3.delete(CERTS + '/once').status_code, 204)
         self.assertEqual(server.m3.get(CERTS).json(), [])
 
-    def test_a513dbf010a3_7dd3cf0e34e9_a_resource_is_created_from_a_pem_bundle_with_the_certificate_and_the_private_key(self):
+    def test_a513dbf010a3_7dd3cf0e34e9_0b63663d1bec_a_resource_is_created_from_a_pem_bundle_with_the_certificate_and_the_private_key(self):
         # TS 26.512 clause 4.5.2.3: the AF nominates the identifier as part of the request URL, and a representation of the resource, in the form of a PEM-formatted X.509 certificate
         # bundle that includes the private key, shall be provided as the request body; the answer is 201 with an empty body. Clause 4.5.2.1: each resource is represented by such a bundle
         self.assertIn('201', self.operation_statuses(CERTS + '/{afResourceId}', 'post'))
@@ -201,7 +202,7 @@ class CertificatesAtM3(RealAS):
         # the representation is the one of the media type of the OpenAPI file
         self.assertEqual(self.server.m3.post(CERTS + '/wrong-type', content=bundle().encode(), headers={'Content-Type': 'text/plain'}).status_code, 415)
 
-    def test_db557a4c4462_a_resource_is_replaced_by_a_pem_bundle_with_the_certificate_and_the_private_key(self):
+    def test_db557a4c4462_46c32d7665c7_a_resource_is_replaced_by_a_pem_bundle_with_the_certificate_and_the_private_key(self):
         # TS 26.512 clause 4.5.2.5: the replacement resource representation, in the form of a PEM-formatted X.509 certificate bundle that includes the private key, shall be provided
         # as the request body; the answer is 200 with an empty body
         certificate, key = certificate_and_key('ed25519', 'replace.example.net')
@@ -214,7 +215,7 @@ class CertificatesAtM3(RealAS):
         # what was replaced is still the bundle that was accepted
         self.assertEqual(self.server.m3.put(CERTS + '/replaced', content=(certificate + key).encode(), headers=PEM).status_code, 204)
 
-    def test_b1d43a85dc10_a_resource_that_exists_cannot_be_created_again_and_the_error_is_a_problem_details_document(self):
+    def test_b1d43a85dc10_5828b404876c_a_resource_that_exists_cannot_be_created_again_and_the_error_is_a_problem_details_document(self):
         # TS 26.512 clause 4.5.2.3: if a Server Certificate resource already exists at the request URL an HTTP 409 (Conflict) error response shall be returned by the 5GMS AS. The
         # response body shall be a ProblemDetails document as specified in clause 5.2.4.1 of TS 29.571
         self.create('twice')
@@ -224,7 +225,7 @@ class CertificatesAtM3(RealAS):
         self.assertIsInstance(document['status'], int)
         self.assertIsInstance(document['title'], str)
 
-    def test_2c8910312ad4_an_update_or_a_destroy_of_a_resource_that_is_not_there_is_404_or_410_with_a_problem_details_document(self):
+    def test_2c8910312ad4_9c7855a6a69c_d184f821df2e_60b66d992375_8b1ff9aefee4_53079a445621_an_update_or_a_destroy_of_a_resource_that_is_not_there_is_404_or_410_with_a_problem_details_document(self):
         # TS 26.512 clauses 4.5.2.5 and 4.5.2.6: if a Server Certificate resource previously existed at the request URL and was destroyed an HTTP 410 (Gone) error response should
         # be returned; otherwise, if no resource exists at the request URL an HTTP 404 (Not Found) error response shall be returned. In either case the response body shall be a
         # ProblemDetails document as specified in clause 5.2.4.1 of TS 29.571
@@ -235,8 +236,39 @@ class CertificatesAtM3(RealAS):
                 with self.subTest(status=status, method=method):
                     document = problem_of(self, self.server.m3.request(method, CERTS + '/' + name, content=content, headers=PEM if content else None), status)
                     self.assertLessEqual(set(document), set(problem_properties()))
-        # a destroyed identifier cannot be used again for a resource: the creation fails with 410 and a ProblemDetails document
+        # clause 4.5.2.6: any subsequent attempt to recreate a Server Certificate resource with the same resource identifier shall fail as specified in clause 4.5.2.3; there
+        # the creation fails with 410 (a resource that previously existed at the request URL and was destroyed) and a ProblemDetails document
         problem_of(self, self.server.m3.post(CERTS + '/gone-soon', content=bundle().encode(), headers=PEM), 410)
+
+    def test_ea4673c4ba8e_a_replacement_bundle_identical_to_the_current_one_is_204_with_an_empty_body_and_changes_nothing(self):
+        # TS 26.512 clause 4.5.2.5: if the replacement PEM bundle is identical to the current resource representation the 5GMS AS shall return an HTTP 204 (No Content)
+        # response with an empty response body to indicate a "no-op". The pinned OpenAPI file has 204 for the operation
+        self.assertIn('204', self.operation_statuses(CERTS + '/{afResourceId}', 'put'))
+        self.create('no-op', bundle(cn='noop.tls.example.net'))
+        self.service_location('no-op', 'noop.tls.example.net', 'no-op')
+        # a bundle with Windows line ends is identical to itself, byte for byte
+        crlf = bundle('ed25519', 'noop.tls.example.net').replace('\n', '\r\n')
+        self.assertEqual(self.server.m3.put(CERTS + '/no-op', content=crlf.encode(), headers=PEM).status_code, 200)
+        for _ in range(2):
+            response = self.server.m3.put(CERTS + '/no-op', content=crlf.encode(), headers=PEM)
+            self.assertEqual((response.status_code, response.content), (204, b''))
+        # nothing changed: the certificate that the AS presents is still the one of the bundle
+        self.assertEqual(TlsAtM4d(self.https_port, 'noop.tls.example.net').presented(), der('ed25519', 'noop.tls.example.net'))
+        # a bundle that is not identical (here: a line end less) is a replacement, with 200 and an empty body
+        response = self.server.m3.put(CERTS + '/no-op', content=crlf.rstrip().encode(), headers=PEM)
+        self.assertEqual((response.status_code, response.content), (200, b''))
+
+    def test_2c0622428e4a_a_destroy_that_succeeds_is_204_with_an_empty_body_and_the_certificate_is_gone(self):
+        # TS 26.512 clause 4.5.2.6: if the operation is successful, the 5GMS AS shall return an HTTP 204 (No Content) response with an empty response body. The pinned OpenAPI file
+        # has 204 for the operation
+        self.assertIn('204', self.operation_statuses(CERTS + '/{afResourceId}', 'delete'))
+        self.create('destroyed-now')
+        stored = os.path.join(self.server.dir, 'as', 'certificates')
+        self.assertIn('destroyed-now', os.listdir(stored))
+        response = self.server.m3.delete(CERTS + '/destroyed-now')
+        self.assertEqual((response.status_code, response.content), (204, b''))
+        self.assertNotIn('destroyed-now', self.server.m3.get(CERTS).json())
+        self.assertNotIn('destroyed-now', os.listdir(stored))
 
     def test_f08ea8f55ad9_a_server_certificate_that_a_content_hosting_configuration_references_is_not_destroyed(self):
         # TS 26.512 table 9.2.2-1 and clause 4.5.2.6: attempting to destroy a Server Certificate resource that is referenced by a Content Hosting Configuration or Content Publishing

@@ -61,6 +61,20 @@ class TemplatesApi(RealAS):
         # a template is a resource of the collection and nothing is below it
         self.assertEqual(self.server.m3.post(TEMPLATES + '/flat-one/below', content=template('a', 'b'), headers=PROCESSING).status_code, 404)
 
+    def test_7f13c466197d_a_destroyed_template_cannot_be_created_again_with_the_same_identifier(self):
+        # clause 4.5.3.6: "If the operation is successful, the 5GMS AS shall return an HTTP 204 (No Content) response with an empty response body. Any subsequent attempt to
+        # recreate a Content Preparation Template resource with the same resource identifier shall fail as specified in clause 4.5.3.3." There the creation fails with 410
+        # when a resource previously existed at the request URL and was destroyed, with a ProblemDetails document
+        self.create('recreated', template('a', 'b'))
+        response = self.server.m3.delete(TEMPLATES + '/recreated')
+        self.assertEqual((response.status_code, response.content), (204, b''))
+        for attempt in range(2):
+            with self.subTest(attempt=attempt):
+                problem_of(self, self.server.m3.post(TEMPLATES + '/recreated', content=template('a', 'b'), headers=PROCESSING), 410)
+                self.assertNotIn('recreated', self.server.m3.get(TEMPLATES).json())
+        # the failure is the one of the identifier: another identifier takes the same body
+        self.create('recreated-as-another', template('a', 'b'))
+
     def test_bce5b60421b1_the_collection_of_the_as_is_read_with_get_at_the_templates_collection_url(self):
         # clause 4.5.3.2: "The HTTP GET method shall be used for this purpose. The request URL shall be that of the Content Preparation Templates collection on the 5GMS
         # AS instance."
