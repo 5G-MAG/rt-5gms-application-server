@@ -451,6 +451,36 @@ class OpenRestyLocationConfig(object):
         return ret
 
     @staticmethod
+    def __shift_back_references(pattern: str, groups: int) -> str:
+        '''The pattern with its back-references (a backslash and the number of a group of the pattern, \\1 to \\9 and above) for a rule with one more group in front
+
+        A back-reference names a group by its number, and the rule that is written for a pattern that does not start with ^ has the group of the AS in front
+        of the groups of the pattern, so every number goes up by one; the form with braces is used so that the number cannot join a digit that follows it.
+        What a backslash escapes, and what is in a character class, is not a back-reference. A number above the groups of the pattern is not one either.
+        '''
+        shifted = []
+        in_class = False
+        pos = 0
+        while pos < len(pattern):
+            char = pattern[pos]
+            if char == '\\' and pos + 1 < len(pattern):
+                number = None if in_class else regex.match('[1-9][0-9]*', pattern[pos + 1:])
+                if number is not None and int(number.group()) <= groups:
+                    shifted.append('\\g{%d}' % (int(number.group()) + 1))
+                    pos += 1 + len(number.group())
+                else:
+                    shifted.append(pattern[pos:pos + 2])
+                    pos += 2
+                continue
+            if char == '[':
+                in_class = True
+            elif char == ']':
+                in_class = False
+            shifted.append(char)
+            pos += 1
+        return ''.join(shifted)
+
+    @staticmethod
     def __ends_with_anchor(pattern: str) -> bool:
         '''True if the pattern ends in a dollar sign that anchors it at the end of the path; one that a backslash escapes (an odd number of backslashes in front
         of it) is the character of the path, so the pattern has no end anchor then'''
@@ -474,7 +504,7 @@ class OpenRestyLocationConfig(object):
         # Python regex uses Perl like syntax so check the regex by compiling in
         # Python.
         try:
-            regex.compile(rule_regex)
+            groups = regex.compile(rule_regex).groups
         except regex.error as e:
             self.__context.appLog().error("Error in request_pattern: %s", traceback.format_exc())
             return (None,None)
@@ -495,7 +525,7 @@ class OpenRestyLocationConfig(object):
             # group is named and written as a variable, which also keeps a digit at the start of mappedPath from joining the reference
             # (TS 26.512 V19.3.0 clause 7.6.4.2: the rules apply to the path segments after the baseURL, so the head starts with the service
             # location and the pattern cannot match inside it)
-            rule_regex = '^(?<m4d_path_head>' + regex.escape(self.path_prefix[:-1]) + '.*?)' + rule_regex
+            rule_regex = '^(?<m4d_path_head>' + regex.escape(self.path_prefix[:-1]) + '.*?)' + self.__shift_back_references(rule_regex, groups)
             # the group of the head is the first one of the rule that nginx gets, so the groups of the pattern as the Media Application Provider wrote it are
             # one number higher there: $1 of the mappedPath is the first group of the pattern, which is $2 of the rule (implementation choice, the
             # specification names no reference to a group; Context refuses $9 here, which nginx cannot name once it is shifted)
