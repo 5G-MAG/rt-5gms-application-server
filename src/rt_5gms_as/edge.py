@@ -256,7 +256,12 @@ class Settings(object):
         self.ees_url = get('ees_url')
         if not self.ees_url:
             raise EdgeConfigError('The option ees_url names the EES')
-        parsed = urllib.parse.urlparse(self.ees_url)
+        try:
+            parsed = urllib.parse.urlparse(self.ees_url)
+        except ValueError as err:
+            # an address that the URL parser refuses is a mistake of the configuration, as one that is not an https URL is (the value is left out of the message: a URL
+            # can carry a password)
+            raise EdgeConfigError('The option ees_url is not a URL that can be used as the apiRoot of the EES: %s' % err)
         # TS 29.558 clause 7.3: "to provide the interface protection over EDGE-3/6/9/10 interfaces, HTTP over TLS shall be used"
         if parsed.scheme != 'https' or not parsed.netloc or parsed.query or parsed.fragment:
             raise EdgeConfigError('The option ees_url has to be an https URL (HTTP over TLS is required over EDGE-3): %s' % self.ees_url)
