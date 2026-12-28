@@ -46,6 +46,7 @@ from .context import Context
 from .server import server
 from .utils import async_create_task
 from .exceptions import ProblemException, NoProblemException
+from .invalid_params import of_validation_errors
 from .openapi_5g.apis.default_api import router as m3_router
 from .oauth import Authorizer
 from . import capif
@@ -268,7 +269,7 @@ async def __app(context):
             return AppJSONResponse(status_code=415, content=ProblemException(status_code=415, title='Invalid media type', detail='The request body has to be of type '+expected, instance=path).object, media_type='application/problem+json')
         # TS 29.500 clause 5.2.7.2: a request that does not comply with the schema is rejected with 400 (INVALID_MSG_FORMAT)
         problem = ProblemException(status_code=400, title='Bad Request', detail='The request does not comply with the schema', instance=request.url.path,
-                                   invalid_params=[{'param': '.'.join(str(p) for p in err.get('loc', [])), 'reason': str(err.get('msg', ''))} for err in exc.errors()])
+                                   invalid_params=of_validation_errors(exc.errors()))
         problem.object['cause'] = 'INVALID_MSG_FORMAT'
         return AppJSONResponse(status_code=400, content=problem.object, media_type='application/problem+json')
 
