@@ -74,6 +74,16 @@ def nginx_quoted(text: str) -> str:
     return regex.sub(r'\\(.)', lambda found: '\\\\\\\\' if found.group(1) == '\\' else found.group(0), text, flags=regex.DOTALL)
 
 
+def nginx_quoted_replacement(text: str) -> str:
+    '''The replacement of a rewrite directive for a string in quotation marks of the configuration of nginx
+
+    nginx reads a pair of backslashes in such a string as one, and a backslash with t, r, n, a quotation mark or an apostrophe after it as the character of that escape
+    (a tab, a carriage return, a line feed, the quotation mark, the apostrophe). Every backslash is written twice, so that the replacement reaches the rewrite as the
+    mapped path has it.
+    '''
+    return text.replace('\\', '\\\\')
+
+
 class OpenRestyLocationConfig(object):
     '''
     Class to hold and compare location configurations
@@ -327,7 +337,7 @@ class OpenRestyLocationConfig(object):
             # sent with every request to the origin, unless a redirect of the origin leads elsewhere (the Lua block below)
             ret += f'{prefix}  set $downstream_base_query "{self.downstream_query}";\n{prefix}  set $downstream_query "";\n'
         for (regex, replace) in self.rewrite_rules:
-            ret += f'{prefix}  rewrite "{nginx_quoted(regex)}" "{replace}" break;\n'
+            ret += f'{prefix}  rewrite "{nginx_quoted(regex)}" "{nginx_quoted_replacement(replace)}" break;\n'
         # implementation choice, text silent, see AS audit O-1 (no CR): the whole query (the token and expiry of a URL signature too, clause 7.6.4.5) goes to
         # the origin as the rest of the URL (clause 8.2); the signature parameters are left out of the cache key only (key_drop below)
         ret += f'{prefix}  proxy_cache_key "$m4d_key_prefix:u=$m4d_path";\n'
@@ -991,7 +1001,7 @@ class OpenRestyWebProxy(WebProxyInterface):
             config = os.path.join(directory, 'nginx.conf')
             with open(config, 'w') as fh:
                 fh.write(f'pid {directory}/nginx.pid;\nevents {{}}\nhttp {{\n  server {{\n    listen 127.0.0.1:1;\n    location / {{\n'
-                         f'      rewrite "{nginx_quoted(rule_regex)}" "{replace}" break;\n    }}\n  }}\n}}\n')
+                         f'      rewrite "{nginx_quoted(rule_regex)}" "{nginx_quoted_replacement(replace)}" break;\n    }}\n  }}\n}}\n')
             try:
                 tested = subprocess.run([self.__class__.__nginx, '-t', '-p', directory, '-c', config, '-e', os.path.join(directory, 'error.log')],
                                         capture_output=True, text=True, timeout=10)
