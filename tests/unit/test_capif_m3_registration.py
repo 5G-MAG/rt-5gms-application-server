@@ -121,6 +121,65 @@ class RegistrationTest(unittest.TestCase):
         self.assertEqual(f.ccf.requests, [])
         self.assertFalse(registration.registered())
 
+    BAD_LOCATIONS = ('http://[::1/capif/registrations/r1', '//[zz]/capif/registrations/r1', 'https://ccf.example:abc/capif/registrations/r1')
+
+    @staticmethod
+    def with_location(ccf, location):
+        '''The double answers a 201 with the Location header that is given, as the core function that made the resource would send it'''
+        real = ccf.provider
+
+        def provider(request, parts, doc):
+            response = real(request, parts, doc)
+            if response is not None and response.status_code == 201:
+                response.headers['location'] = location
+            return response
+        ccf.provider = provider
+
+    def test_a_location_of_the_registration_that_is_not_a_url_is_a_failed_registration_that_is_logged_and_not_repeated(self):
+        # httpx.InvalidURL of the Location ended the task of the registration, which gave no line in the log; the core function had made the registration (201),
+        # so it is not made again: that would leave one registration more at the core function with every try
+        for location in self.BAD_LOCATIONS:
+            with self.subTest(location=location):
+                f = Fixture(self.directory.path)
+                self.with_location(f.ccf, location)
+                registration = f.registration()
+                with self.assertLogs('rt-5gms-as', level='ERROR') as logged:
+                    run(self.started(registration))
+                self.assertEqual(len(logged.records), 1)
+                self.assertIn('Location', logged.records[0].getMessage())
+                self.assertEqual([m for m, *_ in f.ccf.requests], ['POST'])
+                self.assertEqual(f.sleeps, [])
+                self.assertFalse(registration.registered())
+                self.assertIsNone(f.provider.aef_id)
+                # ending the AS has nothing to deregister, and does not fail
+                run(registration.stop())
+
+    def test_a_location_of_the_publication_that_is_not_a_url_is_a_failed_publication_that_is_logged_and_not_repeated(self):
+        for location in self.BAD_LOCATIONS:
+            with self.subTest(location=location):
+                f = Fixture(self.directory.path)
+                real = f.ccf.provider
+
+                def provider(request, parts, doc, real=real, location=location):
+                    response = real(request, parts, doc)
+                    if response is not None and response.status_code == 201 and parts[0] == 'published-apis':
+                        response.headers['location'] = location
+                    return response
+                f.ccf.provider = provider
+                registration = f.registration()
+                with self.assertLogs('rt-5gms-as', level='ERROR') as logged:
+                    run(self.started(registration))
+                self.assertEqual(len(logged.records), 1)
+                self.assertIn('Location', logged.records[0].getMessage())
+                self.assertEqual([(m, p) for m, p, *_ in f.ccf.requests],
+                                 [('POST', '/capif/api-provider-management/v1/registrations'), ('POST', '/capif/published-apis/v1/apf-1/service-apis')])
+                self.assertEqual(f.sleeps, [])
+                self.assertTrue(registration.registered())
+                self.assertFalse(registration.published())
+                # the registration is still removed when the AS ends
+                run(registration.stop())
+                self.assertEqual(f.ccf.requests[-1][:2], ('DELETE', '/capif/api-provider-management/v1/registrations/reg-1'))
+
     def test_72da2359668d_a_publication_that_failed_is_tried_again_without_registering_again(self):
         f = self.fixture
         f.ccf.fail[('POST', '/capif/published-apis')] = 500

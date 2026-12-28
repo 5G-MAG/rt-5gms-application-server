@@ -229,8 +229,12 @@ class M3Registration(object):
         while await self.__step() == 'retry':
             await self.__sleep(self.RETRY_SECONDS)
 
-    def __absolute(self, location: str) -> str:
-        return str(httpx.URL(self.__config.core_url + '/').join(location))
+    def __absolute(self, location: str) -> Optional[str]:
+        '''The URL that the Location header of an answer of the core function names, None if it is not a URL that httpx can parse'''
+        try:
+            return str(httpx.URL(self.__config.core_url + '/').join(location))
+        except httpx.InvalidURL:
+            return None
 
     async def __send(self, method: str, url: str, body: Optional[dict] = None) -> Optional[httpx.Response]:
         try:
@@ -282,7 +286,13 @@ class M3Registration(object):
         if 'AEF' not in ids or 'APF' not in ids:
             self.__log.error('CAPIF: the CAPIF core function [%s] did not register the 5GMS AS as API exposing function and API publishing function', self.__config.core_url)
             return 'refused'
-        self.__registration = self.__absolute(location)
+        registration = self.__absolute(location)
+        if registration is None:
+            # the core function made the registration (201), so it is not made again: every try would leave one more at the core function
+            self.__log.error('CAPIF: the CAPIF core function [%s] answered the registration with a Location header that is not a URL (%r): the registration is not used',
+                             self.__config.core_url, location)
+            return 'refused'
+        self.__registration = registration
         self.__apf_id = ids['APF']
         self.__provider.aef_id = ids['AEF']
         self.__log.info('CAPIF: registered at the CAPIF core function [%s] as API exposing function [%s] and API publishing function [%s]',
@@ -308,7 +318,13 @@ class M3Registration(object):
         if response.status_code != 201 or not location:
             self.__log.error('CAPIF: the CAPIF core function did not publish the Mas_Configuration API: status %d', response.status_code)
             return 'refused'
-        self.__publication = self.__absolute(location)
+        publication = self.__absolute(location)
+        if publication is None:
+            # as for the registration: the API is published at the core function, which is not asked again
+            self.__log.error('CAPIF: the CAPIF core function [%s] answered the publication with a Location header that is not a URL (%r): the publication is not used',
+                             self.__config.core_url, location)
+            return 'refused'
+        self.__publication = publication
         try:
             api_id = response.json().get('apiId')
             self.__provider.api_id = api_id if isinstance(api_id, str) and api_id else None
