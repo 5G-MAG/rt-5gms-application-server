@@ -8,13 +8,36 @@ local function uuid()
     return string.format("%0.4x%0.4x-%0.4x-4%0.3x-%0.4x-%0.4x%0.4x%0.4x", math.random(0,0xffff), math.random(0,0xffff), math.random(0,0xffff), math.random(0,0xfff), math.random(0,0xffff), math.random(0,0xffff), math.random(0,0xffff), math.random(0,0xffff))
 end
 
-local function dynamicredirect_get(provisioning_session_prefix, upstream_prefix)
+-- An endpoint is kept with the Content Hosting Configuration whose origin issued the redirect (scope, the identifier of its provisioning session in the
+-- configuration file): another configuration at the same path prefix, on another host name, does not lead to the target of the redirect. Without a scope the
+-- entry is the target alone.
+local function entry_of(scope, upstream_prefix)
+    if scope == nil then
+        return upstream_prefix
+    end
+    return scope.."\n"..upstream_prefix
+end
+
+-- The target of an entry that was kept for the scope, nil for an entry of another scope
+local function target_of(scope, value)
+    if scope == nil then
+        return value
+    end
+    local head = scope.."\n"
+    if value:sub(1, head:len()) == head then
+        return value:sub(head:len() + 1)
+    end
+    return nil
+end
+
+local function dynamicredirect_get(provisioning_session_prefix, upstream_prefix, scope)
     local redir_map = ngx.shared.dynredirmap
+    local entry = entry_of(scope, upstream_prefix)
     local _
     local key
     for _,key in ipairs(redir_map:get_keys(0)) do
         value = redir_map:get(key)
-        if key:sub(0,provisioning_session_prefix:len()) == provisioning_session_prefix and value == upstream_prefix then
+        if key:sub(0,provisioning_session_prefix:len()) == provisioning_session_prefix and value == entry then
             dynamicredirect.set(key, value) -- Renew expiry time
             return key
         end
@@ -23,7 +46,7 @@ local function dynamicredirect_get(provisioning_session_prefix, upstream_prefix)
     for _ = 1, 16 do
         redir_prefix = provisioning_session_prefix.."redir-"..uuid().."/"
         -- add is atomic between the worker processes and fails for a name in use: an endpoint never leads to the target of another one
-        local ok, err = redir_map:add(redir_prefix, upstream_prefix, 120)
+        local ok, err = redir_map:add(redir_prefix, entry, 120)
         if ok or err ~= "exists" then
             if not ok then
                 ngx.log(ngx.ERR, "dynamic redirect endpoint ", redir_prefix, " not stored: ", err)
@@ -47,7 +70,7 @@ local function dynamicredirect_set(m4_prefix, upstream_prefix)
 end
 dynamicredirect.set = dynamicredirect_set
 
-local function dynamicredirect_mapUrl(provisioning_session_prefix, default_proxy, url_path)
+local function dynamicredirect_mapUrl(provisioning_session_prefix, default_proxy, url_path, scope)
     local redir_map = ngx.shared.dynredirmap
     local full_path = provisioning_session_prefix..(url_path:sub(2))
     local now = ngx.time
@@ -60,9 +83,12 @@ local function dynamicredirect_mapUrl(provisioning_session_prefix, default_proxy
         -- ngx.log(ngx.DEBUG,"k = ",k)
         -- ngx.log(ngx.DEBUG," == ",full_path:sub(0,k:len()),"?")
         if k == full_path:sub(0,k:len()) then
-            local v = redir_map:get(k)
-            dynamicredirect.set(k,v) -- Renew expiry time
-            return v,full_path:sub(k:len()),true
+            local value = redir_map:get(k)
+            local v = value and target_of(scope, value)
+            if v then
+                dynamicredirect.set(k,value) -- Renew expiry time
+                return v,full_path:sub(k:len()),true
+            end
         end
     end
     return default_proxy,url_path,false

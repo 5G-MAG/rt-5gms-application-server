@@ -437,7 +437,7 @@ class OpenRestyLocationConfig(object):
 {prefix}      uri = uri:sub({len(self.path_prefix)})
 {prefix}    end
 {prefix}    -- ngx.log(ngx.DEBUG,"rewrite_by_lua_block: uri = ", uri)
-{origin_prefix}{prefix}    ngx.var.downstream_prefix_url,ngx.ctx.uri,ngx.ctx.redirected = dynredir.mapUrl("{self.path_prefix}", ngx.var.downstream_prefix_url, uri){map_query}
+{origin_prefix}{prefix}    ngx.var.downstream_prefix_url,ngx.ctx.uri,ngx.ctx.redirected = dynredir.mapUrl("{self.path_prefix}", ngx.var.downstream_prefix_url, uri, "{self.__session_token}"){map_query}
 {prefix}    ngx.req.set_uri(uri)
 {prefix}    ngx.var.downstream_prefix_url = ngx.var.downstream_prefix_url..dynredir.escape_path(ngx.ctx.uri:sub(2))
 {prefix}    -- ngx.log(ngx.DEBUG,"rewrite_by_lua_block: proxy=", ngx.var.downstream_prefix_url,", uri=",uri)
@@ -878,7 +878,8 @@ class OpenRestyServerConfig(object):
 {prefix}      local origin_redir_prefix, redir_object = dynredir.split_location(location, ngx.var.downstream_prefix_url)
 {prefix}      ngx.ctx.origin_redir_prefix = origin_redir_prefix
 {prefix}      -- ngx.log(ngx.DEBUG, "ngx.ctx.origin_redir_prefix = '",ngx.ctx.origin_redir_prefix,"', redir_object = '",redir_object,"'")
-{prefix}      ngx.ctx.m4_redir_prefix = dynredir.get(ngx.var.location_prefix, ngx.ctx.origin_redir_prefix)
+{prefix}      -- the session of the location (the part of the key prefix after the digest of its rules)
+{prefix}      ngx.ctx.m4_redir_prefix = dynredir.get(ngx.var.location_prefix, ngx.ctx.origin_redir_prefix, ngx.var.m4d_key_prefix:match("^[^|]*|(.*)$"))
 {prefix}      ngx.redirect(ngx.ctx.m4_redir_prefix..redir_object, ngx.var.upstream_status)
 {prefix}    }}
 {prefix}    body_filter_by_lua_block {{
