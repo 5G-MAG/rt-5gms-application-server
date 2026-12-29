@@ -4,15 +4,18 @@
 -- manifests (the media types below); every other response is served as it is.
 local contentprep = {}
 
+-- The decoded processing is kept by its text: it belongs to a distribution configuration, and the distribution configurations of one Content Hosting
+-- Configuration are served at the same path prefix, so the identifier of a location (the session and the path prefix) does not tell one of them from its
+-- siblings. id is the name of the location in the configuration file.
 local configs = {}
 local cjson = nil
 
 function contentprep.cfg(id, json)
-    local c = configs[id]
+    local c = configs[json]
     if c == nil then
         cjson = cjson or require "cjson"
         c = cjson.decode(json)
-        configs[id] = c
+        configs[json] = c
     end
     return c
 end
