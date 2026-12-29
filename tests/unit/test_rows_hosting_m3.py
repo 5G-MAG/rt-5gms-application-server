@@ -241,15 +241,22 @@ class HostingApi(RealAS):
         # immediately prior to the update operation."
         distribution = {'cachingConfigurations': [{'urlPatternFilter': '.*', 'cachingDirectives': {'maxAge': 42}}]}
         svc = self.provision(rid='unchanged', dist=distribution)
-        self.assertEqual(self.m4d(svc, 'seg.m4s')[1]['cache-control'], 'max-age=42')
+
+        def is_the_old_rule(header):
+            # the signalled time is what is left of the maxAge of the rule since the ingest: a loaded machine lets a few seconds pass between the requests
+            return header.startswith('max-age=') and 30 <= int(header.split('=')[1]) <= 42
+
+        first = self.m4d(svc, 'seg.m4s')[1]['cache-control']
+        self.assertTrue(is_the_old_rule(first), first)
         for reference in ({'certificateId': 'there-is-no-such-certificate'}, {'contentPreparationTemplateId': 'there-is-no-such-template'}):
             with self.subTest(reference):
                 body = dict(svc.body, distributionConfigurations=[dict(svc.body['distributionConfigurations'][0], **reference,
                                                                       cachingConfigurations=[{'urlPatternFilter': '.*', 'cachingDirectives': {'noCache': True}}])])
                 problem_of(self, self.server.m3.put(HOSTING + '/unchanged', json=body), 400)
                 # what the AS serves is what the resource was before: the caching directives of the replacement were not taken
-                self.assertEqual(self.m4d(svc, 'seg.m4s')[1]['cache-control'], 'max-age=42')
-                self.assertEqual(self.m4d(svc, 'other.bin')[1]['cache-control'], 'max-age=42')
+                for leaf in ('seg.m4s', 'other.bin'):
+                    served = self.m4d(svc, leaf)[1]['cache-control']
+                    self.assertTrue(is_the_old_rule(served), served)
         # the same resource is replaced when the references are valid
         valid = dict(svc.body, distributionConfigurations=[dict(svc.body['distributionConfigurations'][0], cachingConfigurations=[{'urlPatternFilter': '.*', 'cachingDirectives': {'maxAge': 300}}])])
         self.assertEqual(self.server.m3.put(HOSTING + '/unchanged', json=valid).status_code, 200)
