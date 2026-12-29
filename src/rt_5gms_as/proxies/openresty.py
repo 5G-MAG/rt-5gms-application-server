@@ -330,9 +330,14 @@ class OpenRestyLocationConfig(object):
         # the caching rules are part of it too: the distribution configurations of one Content Hosting Configuration are served from the same cache and have the same
         # path prefix, and a resource that one of them cached for its maxAge is not served to another one that has other caching rules (clause 7.6.4.2: stale at
         # t_ingest + maxAge); a location without caching rules has the key that it always had
+        # a location with a processing asks the origin for the manifest without a content coding (below), so what it caches is not what a sibling without a
+        # processing caches, when the origin compresses; the text of the processing is not part of it, the cache keeps what the origin sent and the filters
+        # of the location run on what is served
         digest_text = '\n'.join(f'{a}\t{b}' for (a, b) in self.rewrite_rules)
         if self.caching_rules:
             digest_text += '\ncaching\t' + json.dumps(self.caching_rules, sort_keys=True)
+        if self.processing is not None:
+            digest_text += '\nprocessing'
         rules_digest = hashlib.sha1(digest_text.encode('utf-8')).hexdigest()[:8]
         ret = f'''{prefix}  set $m4d_path $uri;
 {prefix}  set $m4d_key_prefix "{rules_digest}|{self.__session_token}";
