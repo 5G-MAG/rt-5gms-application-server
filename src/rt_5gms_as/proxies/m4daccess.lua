@@ -1,6 +1,6 @@
 -- Access control and response rules of an M4d service location (TS 26.512 V19.3.0 clauses 7.6.4.2, 7.6.4.5 and 7.6.4.6)
 --
--- The configuration of a location is generated as JSON by openresty.py and given to the functions here; it is decoded once per location.
+-- The configuration of a location is generated as JSON by openresty.py and given to the functions here; it is decoded once per worker for each text.
 
 local m4daccess = {}
 
@@ -13,17 +13,21 @@ ffi.cdef[[
 int inet_pton(int af, const char *src, void *dst);
 ]]
 
+-- The decoded rules are kept by their text: the rules belong to a distribution configuration (TS 26.510 table 8.8.3.1-1: access is controlled "within the
+-- scope of the enclosing distribution configuration"), and the distribution configurations of one Content Hosting Configuration are served at the same path
+-- prefix, so the identifier of a location (the session and the path prefix) does not tell one of them from its siblings. id is the name of the location in the
+-- configuration file.
 local configs = {}
 
 function m4daccess.cfg(id, json)
-    local c = configs[id]
+    local c = configs[json]
     if c == nil then
         c = cjson.decode(json)
         -- JSON null is not nil
         for k, v in pairs(c) do
             if v == cjson.null then c[k] = nil end
         end
-        configs[id] = c
+        configs[json] = c
     end
     return c
 end
