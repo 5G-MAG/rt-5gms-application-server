@@ -20,13 +20,16 @@ local C = ffi.C
 -- errno values of Linux
 local EEXIST, ENOENT, ENOTDIR, EISDIR, ENOTEMPTY, ENAMETOOLONG = 17, 2, 20, 21, 39, 36
 
+-- The decoded configuration is kept by its text: the caching rules of a location belong to a distribution configuration, and the distribution configurations
+-- of one Content Hosting Configuration are served at the same path prefix, so the identifier of a location (the session and the path prefix) does not tell
+-- one of them from its siblings. id is the name of the configuration in the configuration file.
 local configs = {}
 
 function pushingest.cfg(id, json)
-    local c = configs[id]
+    local c = configs[json]
     if c == nil then
         c = cjson.decode(json)
-        configs[id] = c
+        configs[json] = c
     end
     return c
 end
