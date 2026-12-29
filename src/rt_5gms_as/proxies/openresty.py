@@ -327,7 +327,13 @@ class OpenRestyLocationConfig(object):
         # TS 26.510 V19.2.0 clause 5.2.8.6: "the media resource URLs") meets what the Application Provider knows, and not the rewritten path
         # the key starts with a digest of the path rewrite rules: an entry cached under other rules (a 404 for a path that a rule now maps)
         # is not served after the rules changed; a purge takes the part after the '|' as the provisioning session
-        rules_digest = hashlib.sha1('\n'.join(f'{a}\t{b}' for (a, b) in self.rewrite_rules).encode('utf-8')).hexdigest()[:8]
+        # the caching rules are part of it too: the distribution configurations of one Content Hosting Configuration are served from the same cache and have the same
+        # path prefix, and a resource that one of them cached for its maxAge is not served to another one that has other caching rules (clause 7.6.4.2: stale at
+        # t_ingest + maxAge); a location without caching rules has the key that it always had
+        digest_text = '\n'.join(f'{a}\t{b}' for (a, b) in self.rewrite_rules)
+        if self.caching_rules:
+            digest_text += '\ncaching\t' + json.dumps(self.caching_rules, sort_keys=True)
+        rules_digest = hashlib.sha1(digest_text.encode('utf-8')).hexdigest()[:8]
         ret = f'''{prefix}  set $m4d_path $uri;
 {prefix}  set $m4d_key_prefix "{rules_digest}|{self.__session_token}";
 {prefix}  set $downstream_prefix_url "{self.downstream_prefix_url}";
