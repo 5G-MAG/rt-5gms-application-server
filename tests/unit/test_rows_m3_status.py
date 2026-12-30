@@ -2,6 +2,12 @@
 # the bodies that TS 26.512 clauses 4.5.3 and 4.5.4 give for each procedure at reference point M3d: Content Hosting Configuration, Content Preparation Template
 # and Server Certificate. Each test carries the identifiers of the requirement rows that it proves.
 # License: 5G-MAG Public License (v1.0)
+import base64
+import hashlib
+import os
+import shutil
+import tempfile
+import time
 import unittest
 
 from tests.unit.as_rig import RealAS, problem_of
@@ -257,6 +263,63 @@ class CertificateStatus(RealAS):
         self.assertEqual(self.server.m3.delete(HOSTING + '/' + svc.id).status_code, 204)
         response = self.server.m3.delete(CERTS + '/status-referenced')
         self.assertEqual((response.status_code, response.content), (204, b''))
+
+
+class ConfigurationApiAndHostingRules(RealAS):
+    RANGES = '127.0.1.0/24 ES\n127.0.2.0/24 FR\n'
+
+    @classmethod
+    def setUpClass(cls):
+        cls.files = tempfile.mkdtemp(prefix='geo-', dir=os.environ.get('TMPDIR'))
+        with open(os.path.join(cls.files, 'ranges.txt'), 'w') as fh:
+            fh.write(cls.RANGES)
+        cls.extra_config = 'geo_ranges_file = %s/ranges.txt\n' % cls.files
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        shutil.rmtree(cls.files, ignore_errors=True)
+
+    def test_57d0731615c0_the_mas_configuration_api_at_m3_configures_the_downlink_services_of_the_as(self):
+        # clause 9.1: "This clause defines the Mas_Configuration API invoked by a 5GMS AF on a 5GMS AS instance at reference point M3 to configure downlink or uplink 5G Media
+        # Streaming services in that 5GMS AS instance." The downlink services are the three collections below the API root path, version v1
+        base = 'http://127.0.0.1:%d/3gpp-mas-configuration/v1' % self.server.m3_port
+        self.assertEqual(str(self.server.m3.base_url).rstrip('/'), base)
+        for collection in (CERTS, TEMPLATES, HOSTING):
+            with self.subTest(collection):
+                response = self.server.m3.get(collection)
+                self.assertEqual(response.status_code, 200)
+                self.assertIsInstance(response.json(), list)
+                # the collections are not served without the API name and version
+                self.assertEqual(self.server.m3.get('http://127.0.0.1:%d%s' % (self.server.m3_port, collection)).status_code, 404)
+        # a resource of each collection is configured with the API: the Content Hosting Configuration is what the Media Player is served from
+        svc = self.provision(rid='api-root')
+        self.assertEqual(self.m4d(svc, 'seg.m4s')[0], 200)
+
+    def test_ed993b90cd70_the_af_configures_the_caching_rules_the_url_signature_and_the_geofence_of_a_content_hosting_configuration_and_the_as_applies_them(self):
+        # TS 26.501 clause 5.4.2, step 3: "As well as configuring any necessary Server Certificates and/or Content Preparation Templates, this step may involve instructing
+        # the 5GMSd AS instance(s) to set appropriate caching rules, to perform URL signature validation and to limit access through geofencing."
+        passphrase = 'hunt-as-secret'
+        dist = {'cachingConfigurations': [{'urlPatternFilter': '.*', 'cachingDirectives': {'noCache': False, 'maxAge': 91}}],
+                'urlSignature': {'urlPattern': r'.*\.m4s', 'tokenName': 'tok', 'passphraseName': 'pp', 'passphrase': passphrase, 'tokenExpiryName': 'exp', 'useIPAddress': False},
+                'geoFencing': {'locatorType': 'urn:3gpp:media-delivery:locator-type:iso3166', 'locators': ['ES']}}
+        svc = self.provision(rid='rules-of-the-af', dist=dist)
+        expiry = str(int(time.time()) + 300)
+        url = svc.url('seg.m4s')
+        token = base64.urlsafe_b64encode(hashlib.sha512(('%s&exp=%s&pp=%s' % (url, expiry, passphrase)).encode()).digest()).decode().rstrip('=')
+        signed = 'seg.m4s?exp=%s&tok=%s' % (expiry, token)
+        # signed and from a UE in the zone: served, with the time-to-live of the rule
+        status, headers, body = self.m4d(svc, signed, source='127.0.1.5')
+        self.assertEqual((status, body), (200, b'segment'))
+        self.assertEqual(headers['cache-control'], 'max-age=91')
+        # not signed, or signed and from a UE elsewhere: refused, and the origin is not asked
+        self.origin.log.clear()
+        self.assertEqual(self.m4d(svc, 'seg.m4s', source='127.0.1.5')[0], 403)
+        self.assertEqual(self.m4d(svc, signed, source='127.0.2.5')[0], 403)
+        self.assertEqual(self.origin.log, [])
+        # the representation that the AF gave is the one that the AS holds: the same body is a no-op
+        self.assertEqual(self.server.m3.put(HOSTING + '/rules-of-the-af', json=svc.body).status_code, 204)
 
 
 if __name__ == '__main__':
