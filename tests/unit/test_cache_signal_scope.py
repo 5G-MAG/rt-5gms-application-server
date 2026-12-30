@@ -11,6 +11,7 @@ import time
 import unittest
 
 from tests.unit.as_rig import RealAS
+from tests.unit.nginx_rig import free_port
 
 
 def max_age(headers):
@@ -106,6 +107,19 @@ class CachingRuleScope(RealAS):
         self.origin.routes['/media/gone.m4s'] = self.origin.answer(404, {'Content-Type': 'text/plain', 'ETag': '"gone"', 'Age': '30', 'Cache-Control': 'max-age=100'}, b'none')
         answer = self.m4d(svc, 'gone.m4s', headers={'If-None-Match': '"gone"'})
         self.assertEqual((answer[0], answer[1].get('cache-control'), answer[1].get('age')), (404, 'max-age=100', '30'))
+
+    def test_a_502_for_an_origin_that_does_not_answer_is_not_an_origin_response_and_does_not_get_the_time_to_live_of_the_rule(self):
+        # 8.8.3.1 statusCodeFilters: "If absent, the enclosing cachingDirectives shall apply to all HTTP origin response status codes." The 502 that the AS gives for an origin
+        # that does not answer (nothing listens at the ingest baseURL) is its own, not an origin response: it is not marked as keepable for maxAge seconds, which would keep
+        # a downstream cache from asking again after the origin is back.
+        svc = self.provision(dist=self.rule(), ingest={'baseURL': 'http://127.0.0.1:%d/media/' % free_port()})
+        answer = self.m4d(svc, 'one.m4s')
+        self.assertEqual(answer[0], 502)
+        self.assertIsNone(max_age(answer[1]), answer[1])
+        # an error that the origin itself answers is an origin response, and a rule without status codes applies to it
+        self.origin.routes['/media/error.m4s'] = self.origin.answer(503, {'Content-Type': 'text/plain'}, b'busy')
+        answer = self.m4d(self.provision(dist=self.rule()), 'error.m4s')
+        self.assertEqual((answer[0], max_age(answer[1])), (503, 10))
 
     def test_the_directives_of_the_rule_are_signalled_without_a_cache_too(self):
         # a low-latency location does not keep the resource in the cache of the AS: what it fetches from the origin was ingested at that time, and the rule gives it its

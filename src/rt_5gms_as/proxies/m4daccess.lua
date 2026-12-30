@@ -309,12 +309,15 @@ end
 -- codes: set of the origin status codes of the rule, empty for all of them. session: the provisioning session of the location.
 function m4daccess.signal_ttl(max_age, codes, session)
     local cache_status = ngx.var.upstream_cache_status
-    local upstream_status = ngx.var.upstream_status
-    if (cache_status == nil or cache_status == "") and (upstream_status == nil or upstream_status == "") then
-        -- no request went to the origin and no stored response was found: the response is one that the AS made itself (the refusal of a method, of a URL signature or of
-        -- a geofence, the answer to a CORS preflight), not an origin response (statusCodeFilters says "HTTP origin response status codes") and not an ingest, which
-        -- must not renew the time of ingest that the stored resource at the same key has
-        return
+    if cache_status ~= "HIT" and cache_status ~= "STALE" and cache_status ~= "UPDATING" and cache_status ~= "REVALIDATED" then
+        -- not a stored response, so one that the origin answered just now, which has the time that its header fields took to arrive (the last of the attempts, "-" for an
+        -- attempt that got no answer). A response without it is one that the AS made itself: the refusal of a method, of a URL signature or of a geofence, the answer to a
+        -- CORS preflight, the 502 or 504 for an origin that did not answer. It is not an origin response (statusCodeFilters says "HTTP origin response status codes") and
+        -- not an ingest, which must not renew the time of ingest that the stored resource at the same key has
+        local header_time = ngx.var.upstream_header_time
+        if not (header_time and header_time:match("[%d.]+%s*$")) then
+            return
+        end
     end
     if next(codes) ~= nil and not codes[origin_status()] then
         return
