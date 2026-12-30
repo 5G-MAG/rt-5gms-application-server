@@ -111,6 +111,18 @@ class AtM4d(unittest.TestCase):
         self.assertEqual(got['etag'], '"a"')
         self.assertEqual(got['cache-control'], 'max-age=3600')
 
+    def test_a_cookie_of_the_origin_is_not_passed_on_and_does_not_keep_the_response_out_of_the_cache(self):
+        # implementation choice, text silent: 7.6.4.2 keeps the header fields of the origin away from the Media Player and says nothing of the cache, and
+        # an HTTP cache that is not private may keep a response that sets a cookie; the directives of the default (one day) then hold for it as for any other
+        headers = {'Content-Type': 'video/mp4', 'Set-Cookie': 'sid=1'}
+        self.origin.routes = {'/media/seg.m4s': self.origin.answer(200, headers, b'x')}
+        self.start()
+        for number in range(3):
+            status, got, body = self.proxy.get(HOST, '/m4d/ps1/seg.m4s')
+            self.assertEqual((status, body), (200, b'x'))
+            self.assertNotIn('set-cookie', got)
+        self.assertEqual(len(self.origin.log), 1)
+
     def test_the_proof_of_a_url_signature_goes_to_the_origin_with_the_rest_of_the_query(self):
         # implementation choice, text silent, see AS audit O-1: 8.2 replaces the prefix of the request URL and forwards the rest, and nothing says that
         # the token and its expiry (7.6.4.5) are dropped; the origin generated the token, so it is no secret from it
