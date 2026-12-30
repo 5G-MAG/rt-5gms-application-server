@@ -1,7 +1,8 @@
 # Tests, through the whole AS (M3 provisioning, the real OpenResty at M4d, HTTP requests of a Media Player, a mock origin), of which responses of a distribution configuration
 # with a caching rule get the caching directives of the rule and the time of ingest of the resource: TS 26.512 clause 7.6.4.2 and TS 26.510 table 8.8.3.1-1.
 # The directives of a rule are for the resource that the AS serves from what it ingested (the status codes of statusCodeFilters are those of the origin response),
-# not for a response that the AS made itself (a refusal of a method, of a URL signature, of a geofence).
+# not for a response that the AS made itself (a refusal of a method, of a URL signature, of a geofence), and a response that nginx makes of the stored
+# 200 (304 for a conditional request, 206 for a byte range) is the resource again.
 # License: 5G-MAG Public License (v1.0)
 import os
 import shutil
@@ -74,6 +75,24 @@ class CachingRuleScope(RealAS):
                 self.assertEqual(answer[0], status)
                 self.assertIsNone(max_age(answer[1]), answer[1])
 
+    def test_a_conditional_request_and_a_byte_range_request_get_the_directives_of_the_rule_for_the_status_code_that_it_names(self):
+        # 8.8.3.1 statusCodeFilters: the status codes are those of the HTTP origin response. The origin answered 200, so the 304 that the AS gives to a conditional
+        # request and the 206 that it gives to a byte range request carry what the 200 carries: the time-to-live of the rule and not the directives of the origin
+        # (which are for the codes that the filter does not name) nor the Age that belongs to them.
+        svc = self.provision(dist=self.rule(statusCodeFilters=[200]))
+        self.assertEqual(max_age(self.m4d(svc, 'one.m4s')[1]), 10)
+        for label, headers, status in (('conditional', {'If-None-Match': '"one"'}, 304), ('byte range', {'Range': 'bytes=0-3'}, 206)):
+            for source in ('from the cache', 'from the cache again'):
+                with self.subTest('%s %s' % (label, source)):
+                    answer = self.m4d(svc, 'one.m4s', headers=headers)
+                    self.assertEqual(answer[0], status)
+                    self.assertNotIn('age', answer[1])
+                    self.assertLessEqual(max_age(answer[1]), 10)
+        # the status code that the filter does not name keeps the directives of the origin, whatever the request
+        self.origin.routes['/media/gone.m4s'] = self.origin.answer(404, {'Content-Type': 'text/plain', 'ETag': '"gone"', 'Age': '30', 'Cache-Control': 'max-age=100'}, b'none')
+        answer = self.m4d(svc, 'gone.m4s', headers={'If-None-Match': '"gone"'})
+        self.assertEqual((answer[0], answer[1].get('cache-control'), answer[1].get('age')), (404, 'max-age=100', '30'))
+
     def test_the_directives_of_the_rule_are_signalled_without_a_cache_too(self):
         # a low-latency location does not keep the resource in the cache of the AS: what it fetches from the origin was ingested at that time, and the rule gives it its
         # time-to-live (table 8.8.3.1-1 maxAge: "calculated relative to the time it was ingested by the Media AS"), without the Age of the origin
@@ -82,6 +101,40 @@ class CachingRuleScope(RealAS):
         self.assertEqual(answer[0], 200)
         self.assertEqual(max_age(answer[1]), 10)
         self.assertNotIn('age', answer[1])
+
+    def test_a_304_of_the_origin_is_an_origin_response_with_its_own_status_code(self):
+        # a low-latency location passes the conditional request on to the origin, and a 304 of the origin is not a 200: the rule that names the status code 200 does not
+        # apply to it, so its directives (and the Age that goes with them) are the ones of the origin
+        def route(handler):
+            if handler.headers.get('If-None-Match') == '"cond"':
+                handler.send_response(304)
+                handler.send_header('ETag', '"cond"')
+                handler.send_header('Cache-Control', 'max-age=100')
+                handler.send_header('Age', '30')
+                handler.send_header('Content-Length', '0')
+                handler.end_headers()
+                return
+            self.origin.answer(200, {'Content-Type': 'video/mp4', 'ETag': '"cond"', 'Cache-Control': 'max-age=100', 'Age': '30'}, b'conditional')(handler)
+        self.origin.routes['/media/cond.m4s'] = route
+        svc = self.provision(protocol=LOW_LATENCY, dist=self.rule(statusCodeFilters=[200]))
+        ok = self.m4d(svc, 'cond.m4s')
+        self.assertEqual((ok[0], max_age(ok[1])), (200, 10))
+        answer = self.m4d(svc, 'cond.m4s', headers={'If-None-Match': '"cond"'})
+        self.assertEqual((answer[0], answer[1].get('cache-control'), answer[1].get('age')), (304, 'max-age=100', '30'))
+
+    def test_a_conditional_request_for_a_resource_that_must_not_be_cached_is_marked_as_the_200_is(self):
+        # 7.6.4.2: "Not to be cached by the 5GMSd AS, nor by downstream M4d clients, when noCache is set to true"; the 200 of the resource says so and so does the 304
+        svc = self.provision(dist={'cachingConfigurations': [{'urlPatternFilter': '.*', 'cachingDirectives': {'noCache': True, 'statusCodeFilters': [200]}}]})
+        ok = self.m4d(svc, 'one.m4s')[1]
+        self.assertEqual(ok.get('cache-control'), 'no-cache, no-store, max-age=0')
+        answer = self.m4d(svc, 'one.m4s', headers={'If-None-Match': '"one"'})
+        self.assertEqual(answer[0], 304)
+        self.assertEqual(answer[1].get('cache-control'), 'no-cache, no-store, max-age=0')
+        self.assertNotIn('age', answer[1])
+        # and the 206 for a byte range
+        answer = self.m4d(svc, 'one.m4s', headers={'Range': 'bytes=0-3'})
+        self.assertEqual(answer[0], 206)
+        self.assertEqual(answer[1].get('cache-control'), 'no-cache, no-store, max-age=0')
 
 
 if __name__ == '__main__':

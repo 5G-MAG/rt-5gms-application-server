@@ -259,6 +259,20 @@ function m4daccess.filter_origin_headers()
     end
 end
 
+-- The status code of the origin response that the response of the AS is made from: the status codes of a caching rule are those of the origin response (TS 26.510
+-- table 8.8.3.1-1, statusCodeFilters). nginx makes a 304 of the 200 that it holds or has received when the request is conditional (before this function runs;
+-- a byte range request is answered with 206 after it), so a 304 stands for the 200 unless the origin itself answered with it (the status of the last attempt is in
+-- upstream_status, which is empty when the response is served from the cache of the AS).
+local function origin_status()
+    local status = ngx.status
+    if status == 304 then
+        local upstream = ngx.var.upstream_status
+        local last = upstream and upstream:match("(%d+)%s*$")
+        return last and tonumber(last) or 200
+    end
+    return status
+end
+
 -- Implementation choice, text silent how: a caching rule with statusCodeFilters applies to the origin status codes listed; "for the others the directives
 -- of the origin apply" (TS 26.512 V19.3.0 clause 7.6.4.2, TS 26.510 V19.2.0 table 8.8.3.1-1). nginx ignores or honours the cache fields of the origin for a
 -- whole location, not for some codes only, so the location ignores them (the rule must override them for the codes of the filter) and an answer with another
@@ -266,7 +280,7 @@ end
 -- puts back the Cache-Control, Expires and Age fields that the location hid. See AS audit O-2 (no CR: behaviour of one implementation).
 -- codes: set of the origin status codes of the rule.
 function m4daccess.origin_directives(codes)
-    if codes[ngx.status] then
+    if codes[origin_status()] then
         return
     end
     local cache_control = ngx.var.upstream_http_cache_control
@@ -300,7 +314,7 @@ function m4daccess.signal_ttl(max_age, codes, session)
         -- must not renew the time of ingest that the stored resource at the same key has
         return
     end
-    if next(codes) ~= nil and not codes[ngx.status] then
+    if next(codes) ~= nil and not codes[origin_status()] then
         return
     end
     local now = ngx.time()

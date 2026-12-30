@@ -246,7 +246,10 @@ class OpenRestyLocationConfig(object):
             return maps
         if rule['noCache']:
             maps['nc'] = self.__status_map('nc', 'upstream_status', codes, '1', '0')
-            maps['cc'] = self.__status_map('cc', 'status', codes, 'no-cache, no-store, max-age=0', '')
+            # the header is set on the response that goes to the client, whose status is not always that of the origin response: nginx makes a 304 of the 200 for a
+            # conditional request, and it carries what the 200 carries
+            cc_codes = list(codes) + ([304] if 200 in codes and 304 not in codes else [])
+            maps['cc'] = self.__status_map('cc', 'status', cc_codes, 'no-cache, no-store, max-age=0', '')
         return maps
 
     def status_maps(self) -> Dict[str, str]:
