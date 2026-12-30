@@ -263,7 +263,7 @@ end
 -- of the origin apply" (TS 26.512 V19.3.0 clause 7.6.4.2, TS 26.510 V19.2.0 table 8.8.3.1-1). nginx ignores or honours the cache fields of the origin for a
 -- whole location, not for some codes only, so the location ignores them (the rule must override them for the codes of the filter) and an answer with another
 -- code is not kept in the cache of the AS. What can be done for those answers is to hand the directives of the origin to the Media Player: this function
--- puts back the Cache-Control and Expires fields that the location hid. See AS audit O-2 (no CR: behaviour of one implementation).
+-- puts back the Cache-Control, Expires and Age fields that the location hid. See AS audit O-2 (no CR: behaviour of one implementation).
 -- codes: set of the origin status codes of the rule.
 function m4daccess.origin_directives(codes)
     if codes[ngx.status] then
@@ -276,6 +276,11 @@ function m4daccess.origin_directives(codes)
     local expires = ngx.var.upstream_http_expires
     if expires and expires ~= "" then
         ngx.header["Expires"] = expires
+    end
+    -- the Age of the origin goes with its directives (the location hides it for the codes of the rule, whose directives replace the ones of the origin)
+    local age = ngx.var.upstream_http_age
+    if age and age ~= "" then
+        ngx.header["Age"] = age
     end
 end
 

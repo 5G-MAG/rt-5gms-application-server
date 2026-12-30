@@ -271,6 +271,9 @@ class OpenRestyLocationConfig(object):
         maps = self.__rule_maps(rule)
         ret = f'{prefix}  proxy_ignore_headers Cache-Control Expires X-Accel-Expires Set-Cookie Vary;\n'
         ret += f'{prefix}  proxy_hide_header Cache-Control;\n{prefix}  proxy_hide_header Expires;\n'
+        # the Age of the origin counts from the time that its own cache stored the resource and belongs to the directives that the rule overwrites: the time-to-live
+        # that the rule signals counts from the ingest by the AS (m4daccess.signal_ttl), so a client that took the two together would take the age of the origin off it
+        ret += f'{prefix}  proxy_hide_header Age;\n'
         if rule['noCache']:
             if maps:
                 # only the responses of the status codes in the filter are kept out of the cache and marked
