@@ -114,6 +114,23 @@ class SiblingTemplateCache(RealAS):
         self.assertEqual(self.manifest_hits(), 1)
 
 
+    def test_siblings_with_other_templates_serve_their_own_processed_manifest_from_one_cached_origin_manifest(self):
+        # the key tells a location with a processing from one without, not one template from another: the cache keeps the manifest as the origin sent it (every location with
+        # a processing asks for it without a content coding), and the filters of the location that serves it apply its own template, whichever sibling cached it first
+        tpl_a = self.create_template(template('http://origin.example/', 'https://a.example/'))
+        tpl_b = self.create_template(template('http://origin.example/', 'https://b.example/'))
+        for first in ('A', 'B'):
+            with self.subTest(first=first):
+                self.compressing_origin()
+                self.origin.log.clear()
+                prefix = self.provision_siblings({'contentPreparationTemplateId': tpl_a}, {'contentPreparationTemplateId': tpl_b})
+                asked = [(HOST_A, b'<BaseURL>https://a.example/</BaseURL>'), (HOST_B, b'<BaseURL>https://b.example/</BaseURL>')]
+                for host, processed in (asked if first == 'A' else list(reversed(asked))):
+                    answer = self.ask(host, prefix, 'gzip')
+                    self.assertEqual((answer[0], answer[1].get('content-encoding'), answer[2]), (200, None, processed))
+                self.assertEqual(self.manifest_hits(), 1)
+
+
 class FakeContext(object):
     def getConfigVar(self, section, name, default=None):
         return default
