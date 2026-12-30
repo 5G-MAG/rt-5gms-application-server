@@ -75,6 +75,20 @@ class CachingRuleScope(RealAS):
                 self.assertEqual(answer[0], status)
                 self.assertIsNone(max_age(answer[1]), answer[1])
 
+    def test_the_405_of_the_as_names_the_methods_that_it_allows(self):
+        # the AS answers 405 to a method that does not reach the origin and sets the Allow field with it (clause 15.5.6 of RFC 9110: the field lists the methods that the resource
+        # supports); the filter that drops the fields of the origin response is not to drop it
+        svc = self.provision(dist=self.rule())
+        answer = self.m4d(svc, 'one.m4s', method='POST')
+        self.assertEqual(answer[0], 405)
+        self.assertEqual(answer[1].get('allow'), 'GET, HEAD')
+        # the Allow field of an origin response is an origin field and is not passed on (clause 7.6.4.2: "By default, all origin HTTP header fields shall be assumed as not
+        # forwarded by the 5GMSd AS, unless specified otherwise by setting the flag originCacheHeaders to true.")
+        self.origin.routes['/media/allow.m4s'] = self.origin.answer(200, {'Content-Type': 'video/mp4', 'Allow': 'GET, PUT, DELETE'}, b'allow')
+        answer = self.m4d(svc, 'allow.m4s')
+        self.assertEqual(answer[0], 200)
+        self.assertNotIn('allow', answer[1])
+
     def test_a_conditional_request_and_a_byte_range_request_get_the_directives_of_the_rule_for_the_status_code_that_it_names(self):
         # 8.8.3.1 statusCodeFilters: the status codes are those of the HTTP origin response. The origin answered 200, so the 304 that the AS gives to a conditional
         # request and the 206 that it gives to a byte range request carry what the 200 carries: the time-to-live of the rule and not the directives of the origin

@@ -251,9 +251,11 @@ local keep = {
 
 function m4daccess.filter_origin_headers()
     local h = ngx.resp.get_headers(0, true)
+    local not_allowed = ngx.status == 405
     for name, _ in pairs(h) do
         local lname = name:lower()
-        if not keep[lname] and lname:sub(1, 15) ~= "access-control-" then
+        -- the Allow field of a 405 lists the methods that the resource supports (RFC 9110 clause 15.5.6): the AS sets it when it refuses a method that does not reach the origin
+        if not keep[lname] and lname:sub(1, 15) ~= "access-control-" and not (not_allowed and lname == "allow") then
             ngx.header[name] = nil
         end
     end
