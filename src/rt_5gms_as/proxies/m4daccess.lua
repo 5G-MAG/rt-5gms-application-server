@@ -292,13 +292,20 @@ end
 -- no time is kept (after a restart of nginx, or the entry was dropped) the Date of the origin response stands for it, with its skew.
 -- codes: set of the origin status codes of the rule, empty for all of them. session: the provisioning session of the location.
 function m4daccess.signal_ttl(max_age, codes, session)
+    local cache_status = ngx.var.upstream_cache_status
+    local upstream_status = ngx.var.upstream_status
+    if (cache_status == nil or cache_status == "") and (upstream_status == nil or upstream_status == "") then
+        -- no request went to the origin and no stored response was found: the response is one that the AS made itself (the refusal of a method, of a URL signature or of
+        -- a geofence, the answer to a CORS preflight), not an origin response (statusCodeFilters says "HTTP origin response status codes") and not an ingest, which
+        -- must not renew the time of ingest that the stored resource at the same key has
+        return
+    end
     if next(codes) ~= nil and not codes[ngx.status] then
         return
     end
     local now = ngx.time()
     local dict = ngx.shared and ngx.shared.m4d_ingest
     local key = session and (ngx.var.m4d_key_prefix .. ":u=" .. ngx.var.m4d_path)
-    local cache_status = ngx.var.upstream_cache_status
     local ingested
     if cache_status == nil or cache_status == "" or cache_status == "MISS" or cache_status == "EXPIRED" or cache_status == "BYPASS" then
         ingested = now

@@ -126,7 +126,7 @@ local m = require "m4daccess"
 local real = ngx
 local stored = {kept = %(kept)s}
 local dict = {get = function(self, key) return stored[key] end, set = function(self, key, value, ttl) stored[key] = value; stored.ttl = ttl end}
-ngx = {status = %(status)d, var = {upstream_http_date = %(date)s, upstream_cache_status = %(cache)s, uri = "/seg1.m4s", m4d_path = "/seg1.m4s", m4d_key_prefix = "ps"}, header = {},
+ngx = {status = %(status)d, var = {upstream_http_date = %(date)s, upstream_cache_status = %(cache)s, upstream_status = %(upstream)s, uri = "/seg1.m4s", m4d_path = "/seg1.m4s", m4d_key_prefix = "ps"}, header = {},
        time = function() return 1700000100 end, parse_http_time = real.parse_http_time, shared = {m4d_ingest = dict}}
 stored["ps:u=/seg1.m4s"] = stored.kept
 m.signal_ttl(120, {%(codes)s}, "ps")
@@ -134,8 +134,8 @@ print(tostring(ngx.header["Cache-Control"]) .. " " .. tostring(stored["ps:u=/seg
 '''
     INGESTED = '"Tue, 14 Nov 2023 22:13:20 GMT"'     # 1700000000
 
-    def run_ttl(self, date=INGESTED, status=200, codes='', cache='"HIT"', kept='nil'):
-        script = self.SCRIPT % {'proxies': PROXIES, 'status': status, 'date': date, 'codes': codes, 'cache': cache, 'kept': kept}
+    def run_ttl(self, date=INGESTED, status=200, codes='', cache='"HIT"', kept='nil', upstream='nil'):
+        script = self.SCRIPT % {'proxies': PROXIES, 'status': status, 'date': date, 'codes': codes, 'cache': cache, 'kept': kept, 'upstream': upstream}
         out = subprocess.run([RESTY, '-e', script], capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         return out.stdout.split()
@@ -160,10 +160,16 @@ print(tostring(ngx.header["Cache-Control"]) .. " " .. tostring(stored["ps:u=/seg
                 self.assertEqual(self.ttl(date, kept='1700000000'), 'max-age=20')
 
     def test_a_response_fetched_from_the_origin_now_gets_the_whole_max_age_and_its_ingest_is_kept(self):
-        for cache in ('"MISS"', '"EXPIRED"', '"BYPASS"', 'nil'):
-            with self.subTest(cache=cache):
+        # a response of a location without a cache has no cache status, and the status of the origin response is the one of the last request to the origin
+        for cache, upstream in (('"MISS"', '"200"'), ('"EXPIRED"', '"200"'), ('"BYPASS"', '"200"'), ('nil', '"200"'), ('nil', '"502, 200"')):
+            with self.subTest(cache=cache, upstream=upstream):
                 # the Date of the origin is 600 s behind
-                self.assertEqual(self.run_ttl('"Tue, 14 Nov 2023 22:03:20 GMT"', cache=cache), ['max-age=120', '1700000100', '120'])
+                self.assertEqual(self.run_ttl('"Tue, 14 Nov 2023 22:03:20 GMT"', cache=cache, upstream=upstream), ['max-age=120', '1700000100', '120'])
+
+    def test_a_response_that_the_as_made_itself_is_neither_signalled_nor_an_ingest(self):
+        # no cache status and no request to the origin (the refusal of a method, of a URL signature or of a geofence): the stored time of ingest of the resource is not renewed
+        self.assertEqual(self.run_ttl(cache='nil', upstream='nil', kept='1700000050'), ['nil', '1700000050', 'nil'])
+        self.assertEqual(self.run_ttl(cache='nil', upstream='""', kept='1700000050', status=403), ['nil', '1700000050', 'nil'])
 
     def test_a_resource_served_from_the_cache_keeps_its_ingest_time(self):
         self.assertEqual(self.run_ttl(kept='1700000090', cache='"HIT"')[:2], ['max-age=110', '1700000090'])
