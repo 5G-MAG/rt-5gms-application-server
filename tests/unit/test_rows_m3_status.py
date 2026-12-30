@@ -55,6 +55,17 @@ class ContentHostingStatus(RealAS):
         self.assertEqual(self.server.m3.get(HOSTING).json().count('status-409'), 1)
         self.assertEqual(self.served(svc), 200)
 
+    def test_3f939130f487_a_create_that_is_refused_with_409_leaves_the_resource_as_it_was(self):
+        # the body of the refused create differs from the resource (another time-to-live): the resource that the Media Player is served from is the one of the first create
+        svc = self.provision(rid='status-409-other-body')
+        other = dict(svc.body, distributionConfigurations=[dict(svc.body['distributionConfigurations'][0],
+                                                               cachingConfigurations=[{'urlPatternFilter': '.*', 'cachingDirectives': {'noCache': False, 'maxAge': 31}}])])
+        problem_of(self, self.server.m3.post(HOSTING + '/status-409-other-body', json=other), 409)
+        self.assertNotEqual(self.m4d(svc, 'seg.m4s')[1].get('cache-control'), 'max-age=31')
+        # the representation that the AS holds is still the first one: it is a no-op to give it again, and the refused one is a replacement
+        self.assertEqual(self.server.m3.put(HOSTING + '/status-409-other-body', json=svc.body).status_code, 204)
+        self.assertEqual(self.server.m3.put(HOSTING + '/status-409-other-body', json=other).status_code, 200)
+
     def test_45012676e585_a_create_at_the_url_of_a_resource_that_was_destroyed_is_410_with_a_problem_details_document(self):
         # clause 4.5.4.3: "If a Content Hosting Configuration resource previously existed at the request URL and was destroyed an HTTP 410 (Gone) error response should be
         # returned by the 5GMSd AS. The response body shall be a ProblemDetails document as specified in clause 5.2.4.1 of TS 29.571 [12]."
@@ -84,6 +95,40 @@ class ContentHostingStatus(RealAS):
         second = self.server.m3.put(HOSTING + '/status-204-replace', json=reordered)
         self.assertEqual((second.status_code, second.content), (204, b''))
         self.assertEqual(self.served(svc), 200)
+
+    def test_ed01de2bddfc_a_replacement_that_differs_in_any_member_is_not_a_no_op(self):
+        # clause 4.5.4.5: only a replacement that "is identical to the current resource representation" is a "no-op" (204); one that differs, in whatever member, is a replacement (200)
+        # and is the representation from then on, so that the same document is a no-op afterwards
+        svc = self.provision(rid='status-204-members')
+        distribution = svc.body['distributionConfigurations'][0]
+        changes = (('name', dict(svc.body, name='another name')),
+                   ('externalServiceId', dict(svc.body, externalServiceId='com.example.another')),
+                   ('pathRewriteRules', dict(svc.body, distributionConfigurations=[dict(distribution, pathRewriteRules=[{'requestPathPattern': '^/old/$', 'mappedPath': '/'}])])),
+                   ('distributionId', dict(svc.body, distributionConfigurations=[dict(distribution, distributionId='d2')])))
+        for member, body in changes:
+            with self.subTest(member):
+                changed = self.server.m3.put(HOSTING + '/status-204-members', json=body)
+                self.assertEqual((changed.status_code, changed.content), (200, b''), changed.text)
+                again = self.server.m3.put(HOSTING + '/status-204-members', json=body)
+                self.assertEqual((again.status_code, again.content), (204, b''))
+        self.assertEqual(self.served(svc), 200)
+
+    def test_20b1fcf75809_a_replacement_with_a_body_that_is_not_valid_at_the_url_of_a_missing_resource_is_404_or_410(self):
+        # clause 4.5.4.5: "Otherwise, if no resource exists at the request URL an HTTP 404 (Not Found) error response shall be returned by the 5GMSd AS." The state of the URL
+        # decides, not the body: a body that is no Content Hosting Configuration does not turn it into 400
+        bodies = (('no members', {}), ('wrong type', {'name': 5, 'ingestConfiguration': 'x'}), ('a list', []),
+                  ('no distribution configuration', dict(chc_dict(self.origin.port), distributionConfigurations=[])))
+        for label, body in bodies:
+            with self.subTest(label):
+                problem_of(self, self.server.m3.put(HOSTING + '/status-404-invalid-body', json=body), 404)
+        self.provision(rid='status-410-invalid-body')
+        self.assertEqual(self.server.m3.delete(HOSTING + '/status-410-invalid-body').status_code, 204)
+        for label, body in bodies:
+            with self.subTest('destroyed: ' + label):
+                problem_of(self, self.server.m3.put(HOSTING + '/status-410-invalid-body', json=body), 410)
+        # while a body of that kind at the URL of a resource that exists is the 400 of the clause
+        self.provision(rid='status-400-invalid-body')
+        problem_of(self, self.server.m3.put(HOSTING + '/status-400-invalid-body', json=bodies[-1][1]), 400)
 
     def test_20b1fcf75809_a_request_at_the_url_of_a_resource_that_never_existed_is_404_with_a_problem_details_document(self):
         # clauses 4.5.4.5, 4.5.4.6, 4.5.4.7, 4.5.4.8 and 4.5.4.9: "Otherwise, if no resource exists at the request URL an HTTP 404 (Not Found) error response shall be
@@ -165,6 +210,20 @@ class ContentHostingStatus(RealAS):
         empty = self.server.m3.post(HOSTING + '/status-purge-none/purge', data={'pattern': 'seg'}, headers=FORM)
         self.assertEqual((empty.status_code, empty.content), (204, b''))
 
+    def test_0a67b59789ff_a_purge_removes_only_the_entries_of_the_configuration_in_the_url(self):
+        # clause 4.5.4.9: the procedure purges "from the 5GMSd AS cache associated with a Content Hosting Configuration resource": a second configuration that has an entry for
+        # a resource that matches the same expression keeps it, and the count is the one of the configuration in the URL
+        first = self.provision(rid='status-purge-scope-1')
+        second = self.provision(rid='status-purge-scope-2')
+        self.assertEqual((self.served(first), self.served(second)), (200, 200))
+        purged = self.server.m3.post(HOSTING + '/status-purge-scope-1/purge', data={'pattern': 'seg'}, headers=FORM)
+        self.assertEqual((purged.status_code, purged.json()), (200, 1))
+        self.origin.log.clear()
+        self.assertEqual(self.served(second), 200)
+        self.assertEqual(self.origin.log, [])
+        self.assertEqual(self.served(first), 200)
+        self.assertEqual(len(self.origin.log), 1)
+
     def test_cf4f887343a5_a_purge_body_or_a_regular_expression_that_is_malformed_is_400_with_a_problem_details_document(self):
         # clause 4.5.4.9: "If the request message body – or the regular expression contained in it – are found by the 5GMSd AS to be syntactically malformed the HTTP 400
         # (Bad Request) error response shall be returned. The response body shall be a ProblemDetails document as specified in clause 5.2.4.1 of TS 29.571 [12]."
@@ -234,6 +293,21 @@ class TemplateStatus(RealAS):
         self.assertEqual(self.server.m3.delete(HOSTING + '/' + svc.id).status_code, 204)
         self.assertEqual(self.server.m3.delete(TEMPLATES + '/status-referenced').status_code, 204)
 
+    def test_52179aaa8681_a_template_that_only_a_later_distribution_configuration_refers_to_is_still_referenced(self):
+        # clause 4.5.3.6: "If the target Content Preparation Template resource is still referenced by a Content Hosting Configuration or Content Publishing Configuration, an
+        # HTTP 409 (Conflict) error response shall be returned by the 5GMS AS." A Content Hosting Configuration has more than one distribution configuration, and the
+        # reference of any one of them counts
+        self.create('status-referenced-later')
+        svc = self.provision(rid='status-referenced-later-chc')
+        first = svc.body['distributionConfigurations'][0]
+        second = dict(first, distributionId='d2', canonicalDomainName='second.example.net', baseURL='http://second.example.net/m4d/status-later/', contentPreparationTemplateId='status-referenced-later')
+        both = dict(svc.body, distributionConfigurations=[first, second])
+        self.assertEqual(self.server.m3.put(HOSTING + '/status-referenced-later-chc', json=both).status_code, 200)
+        problem_of(self, self.server.m3.delete(TEMPLATES + '/status-referenced-later'), 409)
+        # without the second distribution configuration nothing refers to it
+        self.assertEqual(self.server.m3.put(HOSTING + '/status-referenced-later-chc', json=svc.body).status_code, 200)
+        self.assertEqual(self.server.m3.delete(TEMPLATES + '/status-referenced-later').status_code, 204)
+
     def test_f9c0b9eb54c2_a_destroy_of_a_template_that_was_destroyed_is_410_and_of_one_that_never_existed_404(self):
         # clause 4.5.3.6: "If a Content Preparation Template resource previously existed at the request URL and was destroyed using this procedure an HTTP 410 (Gone) error
         # response should be returned by the 5GMS AS. Otherwise, if no resource exists at the request URL an HTTP 404 (Not Found) error response shall be returned by the
@@ -263,6 +337,20 @@ class CertificateStatus(RealAS):
         self.assertEqual(self.server.m3.delete(HOSTING + '/' + svc.id).status_code, 204)
         response = self.server.m3.delete(CERTS + '/status-referenced')
         self.assertEqual((response.status_code, response.content), (204, b''))
+
+
+    @unittest.skipUnless(HAVE_OPENSSL, 'no openssl program')
+    def test_775cf972a2cf_a_certificate_that_only_a_later_distribution_configuration_refers_to_is_still_referenced(self):
+        # clause 4.5.2.6: the target Server Certificate resource "is still referenced by a Content Hosting Configuration" when any distribution configuration of it refers to it
+        certificate, key = certificate_and_key('prime256v1', 'later.tls.example.net')
+        self.assertEqual(self.server.m3.post(CERTS + '/status-referenced-later', content=(certificate + key).encode(), headers={'Content-Type': 'application/x-pem-file'}).status_code, 201)
+        svc = self.provision(rid='status-cert-later-chc')
+        first = svc.body['distributionConfigurations'][0]
+        second = dict(first, distributionId='d2', canonicalDomainName='later.tls.example.net', baseURL='https://later.tls.example.net/m4d/status-cert-later/', certificateId='status-referenced-later')
+        self.assertEqual(self.server.m3.put(HOSTING + '/status-cert-later-chc', json=dict(svc.body, distributionConfigurations=[first, second])).status_code, 200)
+        problem_of(self, self.server.m3.delete(CERTS + '/status-referenced-later'), 409)
+        self.assertEqual(self.server.m3.put(HOSTING + '/status-cert-later-chc', json=svc.body).status_code, 200)
+        self.assertEqual(self.server.m3.delete(CERTS + '/status-referenced-later').status_code, 204)
 
 
 class ConfigurationApiAndHostingRules(RealAS):
