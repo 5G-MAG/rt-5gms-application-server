@@ -47,8 +47,10 @@ class OAuthAtM3(RealAS):
     def bearer(response):
         return {'Authorization': 'Bearer ' + response.json()['access_token']}
 
-    def test_4a94f8b20112_36a91d13c20b_722deb4b82b8_outside_capif_the_as_provides_the_authorization_server_that_issues_access_tokens_to_its_clients(self):
+    def test_4a94f8b20112_4278f0cf37dd_36a91d13c20b_722deb4b82b8_outside_capif_the_as_provides_the_authorization_server_that_issues_access_tokens_to_its_clients(self):
         # TS 26.501 clause 5.4.3: "When deployed outside the scope of the CAPIF framework [33], the 5GMSd AS may provide the authorization server functionality."
+        # clause 6.2.3.3 says the same of the 5GMSu AS in the Content Publishing procedure (4278f0cf37dd): the AS is one program with one token endpoint for the operations of
+        # every one of its M3 APIs, so this test proves that sentence too; what the token then lets the AF do at a Content Publishing path is not tested here (uplink)
         response = self.token('af', 'af-secret')
         answer = response.json()
         self.assertEqual((answer['token_type'], answer['expires_in']), ('Bearer', 3600))
@@ -64,8 +66,10 @@ class OAuthAtM3(RealAS):
         # each token is of its own
         self.assertNotEqual(self.token('af', 'af-secret').json()['access_token'], answer['access_token'])
 
-    def test_d58bc224ca18_36a91d13c20b_722deb4b82b8_the_as_is_the_resource_server_that_checks_the_access_token_of_the_client_at_m3(self):
+    def test_d58bc224ca18_7e44be156e55_36a91d13c20b_722deb4b82b8_the_as_is_the_resource_server_that_checks_the_access_token_of_the_client_at_m3(self):
         # TS 26.501 clause 5.4.3: "In the context of the OAuth 2.0 architecture [35], the 5GMSd AS acts as resource server and the 5GMSd AF acts as client."
+        # clause 6.2.3.3 has the sentence for the 5GMSu AS (7e44be156e55): the one M3 server of the AS checks the token of every operation of the API in the same code, so this
+        # test proves it for the role; the operations at the Content Publishing paths (their own scopes in oauth_scopes.py) are not exercised here (uplink)
         url = TEMPLATES
         # no access token, an access token that the AS did not issue, a token that is no bearer credential: 401 and the challenge of RFC 6750
         refused = self.server.m3.get(url)
