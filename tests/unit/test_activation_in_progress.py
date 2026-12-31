@@ -117,7 +117,7 @@ class ActivationInProgress(Fixture):
                 self.assertFalse(getattr(self.ctx, k['active'])('p1'))
                 self.assertEqual(self.ctx.webProxy().reloads, 1)
 
-    def test_the_state_that_is_polled_is_the_one_in_use_until_the_change_is_through_71e534dd0f4b_e608f2d64f09_881f8423148c(self):
+    def test_the_state_that_is_polled_is_the_one_in_use_until_the_change_is_through_71e534dd0f4b_e608f2d64f09_881f8423148c_4419ba466e44(self):
         # clauses 4.5.5.7 and 4.5.4.7: "The state ... may then be polled using the procedure specified in clause 4.5.4.8"
         for kind in KINDS:
             with self.subTest(kind=kind):
